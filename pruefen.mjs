@@ -1,4 +1,4 @@
-// Auktionshaus 1.0.1: vergleicht die eigenen Auktionen mit Blizzards Daten.
+// Auktionshaus 1.1.0: vergleicht die eigenen Auktionen mit Blizzards Daten.
 // Läuft bei GitHub. Alle gespeicherten Daten sind mit dem Passwort verschlüsselt.
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
@@ -8,6 +8,7 @@ const GEBUEHR = 0.05;
 const RUNDEN = 310000;
 const MINUTE = 60000;
 const PUFFER = 20 * MINUTE;       // so viel jünger muss Blizzards Stand sein
+const GENAU = 90 * MINUTE;        // größere Lücke: Verkaufszeit nur "höchstens"
 const VERLAUF_TAGE = 90;
 const VERLAUF_MAX = 400;
 const REGION = { 1: 'us', 2: 'kr', 3: 'eu', 4: 'tw' };
@@ -49,6 +50,11 @@ export function leererStand() {
 
 function eintragen(z, a, menge, art, zeit, sicher) {
   const e = { id: a.id, n: a.n, q: menge, p: a.p, t: zeit, art, ok: !!sicher };
+  // st: eingestellt um. h: Verkauf lag irgendwann in einer größeren Lücke
+  if (a.st && a.st < zeit) {
+    e.st = a.st;
+    if (zeit - Math.max(a.a || 0, a.st) > GENAU) e.h = 1;
+  }
   z.verlauf.push(e);
   return e;
 }
@@ -71,12 +77,14 @@ export function eingangVerarbeiten(z, ein) {
     if (alt && t <= alt.t) continue;
     z.chars[c.k] = { t, r: c.r, g: REGION[c.g] || 'eu' };
     const da = new Set();
+    const zuletzt = new Map(z.auktionen.map((a) => [a.id, a.a])); // vor diesem Besuch gesehen
 
-    for (const [id, item, q, status, p, ende, ware, lvl, n] of c.l) {
+    for (const [id, item, q, status, p, ende, ware, lvl, n, start] of c.l) {
       if (status === 1) continue;
       da.add(id);
       const a = z.auktionen.find((x) => x.id === id);
       if (a) {
+        if (start && !a.st) a.st = start * 1000;
         if (t > a.a) {
           if (q < a.q) eintragen(z, a, a.q - q, 'verkauft', t, true);
           a.q = q;
@@ -87,7 +95,7 @@ export function eingangVerarbeiten(z, ein) {
         // Fehlalarm: galt als weg, steht im Spiel aber noch drin
         const weg = z.verlauf.findLastIndex((v) => v.id === id && !v.ok && v.t < t);
         if (weg >= 0) z.verlauf.splice(weg, 1);
-        z.auktionen.push({ id, item, n, q, q0: q, p, c: c.k, e: ende ? ende * 1000 : 0, a: t, w: ware, lvl, neu: true });
+        z.auktionen.push({ id, item, n, q, q0: q, p, c: c.k, e: ende ? ende * 1000 : 0, a: t, w: ware, lvl, neu: true, ...(start ? { st: start * 1000 } : {}) });
       }
     }
 
@@ -110,10 +118,11 @@ export function eingangVerarbeiten(z, ein) {
       }
       const a = z.auktionen.find((x) => x.id === id);
       let nachgetragen = 0;
-      for (const [, item, q, , p, , ware, lvl, n] of [...teile].reverse()) {
+      for (const [, item, q, , p, , ware, lvl, n, start] of [...teile].reverse()) {
         const menge = Math.min(q, offen);
         if (menge <= 0) break;
-        eintragen(z, a || { id, item, n, p, w: ware, lvl }, menge, 'verkauft', t, true);
+        const basis = a || { id, item, n, p, w: ware, lvl };
+        eintragen(z, { ...basis, st: basis.st || (start || 0) * 1000, a: zuletzt.get(id) || 0 }, menge, 'verkauft', t, true);
         offen -= menge;
         nachgetragen += menge;
       }

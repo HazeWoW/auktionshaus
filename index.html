@@ -70,7 +70,7 @@ svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 </nav>
 <script>
 'use strict';
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const GEBUEHR = 0.05, RUNDEN = 310000;
 const STANDARD = { verkauft: true, unterboten: true, ruhe: false, von: 22, bis: 7 };
 const $ = (s, w = document) => w.querySelector(s);
@@ -111,6 +111,33 @@ function rest(a) {
     return m < 2880 ? `noch ${Math.round(m / 60)} Std.` : `noch ${Math.round(m / 1440)} Tage`;
   }
   return { SHORT: 'unter 30 Min.', MEDIUM: 'unter 2 Std.', LONG: 'unter 12 Std.', VERY_LONG: 'über 12 Std.' }[a.tl] || '';
+}
+// Wie lange es bis zum Verkauf gedauert hat (Blizzard liefert nur stündlich)
+function dauer(ms) {
+  const h = ms / 3600000;
+  return h < 1 ? 'unter 1 Std.' : `ca. ${Math.round(h)} Std.`;
+}
+function nachDauer(v) {
+  if (!v.st || v.art !== 'verkauft') return '';
+  const ms = v.t - v.st;
+  return ' in ' + (v.h ? `höchstens ${Math.max(1, Math.ceil(ms / 3600000))} Std.` : dauer(ms));
+}
+function seit(a) {
+  if (!a.st) return '';
+  const m = Math.max(1, Math.round((Date.now() - a.st) / 60000));
+  return `seit ${m < 60 ? m + ' Min.' : Math.round(m / 60) + ' Std.'} drin`;
+}
+// Durchschnitt je Item, nach Stückzahl. "Höchstens"-Zeiten würden ihn verfälschen.
+function schnitte() {
+  const s = new Map();
+  for (const v of stand?.verlauf || []) {
+    if (v.art !== 'verkauft' || !v.st || v.h) continue;
+    const e = s.get(v.n) || { n: v.n, q: 0, summe: 0, anzahl: 0 };
+    e.q += v.q; e.summe += v.q * (v.t - v.st); e.anzahl++;
+    s.set(v.n, e);
+  }
+  for (const e of s.values()) e.ms = e.summe / e.q;
+  return s;
 }
 const netto = (v) => v.q * v.p * (1 - GEBUEHR);
 const item = (n) => (stand.items || {})[n] || { name: 'Item' };
@@ -206,10 +233,12 @@ function kopf(titel) {
     + (stand?.hinweis ? `<div class="hinweis">${esc(stand.hinweis)}</div>` : '');
 }
 const unterboten = (a) => a.u && a.u < a.p;
-function auktionReihe(a) {
+function auktionReihe(a, schnitt) {
   const weg = a.q0 - a.q;
+  const zeiten = [seit(a), schnitt ? 'im Schnitt weg in ' + dauer(schnitt.ms) : ''].filter(Boolean).join(', ');
   return `<div class="reihe">${bild(a.n)}<div class="mitte"><div class="name">${itemName(a.n)}</div>
     <div class="leise klein">${a.q0 > 1 ? `${zahl(a.q)} von ${zahl(a.q0)} übrig` : '1 Stück'}${rest(a) ? ', ' + rest(a) : ''}</div>
+    ${zeiten ? `<div class="leise klein">${zeiten[0].toUpperCase() + zeiten.slice(1)}</div>` : ''}
     ${unterboten(a) ? `<div class="marke">Unterboten: ab ${gold(a.u)}</div>` : ''}
     ${weg > 0 ? `<div class="balken"><i style="width:${Math.min(100, weg / a.q0 * 100)}%"></i></div>` : ''}</div>
     <div class="rechts"><div class="gold">${gold(a.p)}</div>${a.q > 1 ? '<div class="leise klein">pro Stück</div>' : ''}</div></div>`;
@@ -218,8 +247,17 @@ const ART = { verkauft: 'Verkauft', abgelaufen: 'Abgelaufen' };
 function verlaufReihe(v, mitTag) {
   const ja = v.art === 'verkauft';
   return `<div class="reihe">${bild(v.n)}<div class="mitte"><div class="name">${v.q > 1 ? zahl(v.q) + 'x ' : ''}${itemName(v.n)}</div>
-    <div class="leise klein">${ART[v.art] || ''}${v.ok ? '' : ' (vermutlich)'}, ${mitTag === true ? wann(v.t) : uhr(v.t) + ' Uhr'}</div></div>
+    <div class="leise klein">${ART[v.art] || ''}${nachDauer(v)}${v.ok ? '' : ' (vermutlich)'}, ${mitTag === true ? wann(v.t) : uhr(v.t) + ' Uhr'}</div></div>
     <div class="rechts">${ja ? `<div class="gruen">+${gold(netto(v))}</div>${v.q > 1 ? `<div class="leise klein">je ${gold(v.p)}</div>` : ''}` : '<div class="leise">zurück</div>'}</div></div>`;
+}
+const schnittReihe = (e) => `<div class="reihe">${bild(e.n)}<div class="mitte"><div class="name">${itemName(e.n)}</div>
+    <div class="leise klein">${zahl(e.q)} Stück in ${e.anzahl === 1 ? '1 Verkauf' : zahl(e.anzahl) + ' Verkäufen'}</div></div><div class="rechts">${dauer(e.ms)}</div></div>`;
+let alleSchnitte = false;
+function schnittTeil() {
+  const l = [...schnitte().values()].sort((a, b) => a.ms - b.ms);
+  if (!l.length) return '';
+  return '<h2>So schnell verkauft im Schnitt</h2>' + liste(alleSchnitte ? l : l.slice(0, 5), schnittReihe, '')
+    + (l.length > 5 ? `<p><button data-schnitte style="width:100%">${alleSchnitte ? 'Weniger zeigen' : `Alle ${l.length} zeigen`}</button></p>` : '');
 }
 const liste = (l, f, leer) => l.length ? `<div class="liste">${l.map(f).join('')}</div>` : `<div class="karte leer">${leer}</div>`;
 
@@ -237,8 +275,9 @@ const seiten = {
   },
   auktionen() {
     const l = [...(stand?.auktionen || [])].sort((a, b) => (unterboten(b) ? 1 : 0) - (unterboten(a) ? 1 : 0) || netto(b) - netto(a));
+    const sn = schnitte();
     const t = Math.max(0, ...Object.values(stand?.chars || {}).map((c) => c.t));
-    return kopf('Auktionen') + liste(l, auktionReihe, 'Keine laufenden Auktionen bekannt.')
+    return kopf('Auktionen') + liste(l, (a) => auktionReihe(a, sn.get(a.n)), 'Keine laufenden Auktionen bekannt.')
       + (t ? `<p class="leise klein">Aus dem Spiel gelesen: ${wann(t)}. Neue Auktionen kommen über das PC-Programm.</p>` : '<p class="leise klein">Öffne im Spiel das Auktionshaus, logg aus und starte das PC-Programm.</p>');
   },
   verlauf() {
@@ -246,7 +285,7 @@ const seiten = {
     if (!l.length) return kopf('Verlauf') + '<div class="karte leer">Hier stehen später deine Verkäufe.</div>';
     const tage = new Map();
     for (const v of l) { const t = tagStart(v.t); tage.set(t, [...(tage.get(t) || []), v]); }
-    return kopf('Verlauf') + [...tage].map(([t, vs]) => {
+    return kopf('Verlauf') + schnittTeil() + [...tage].map(([t, vs]) => {
       const s = vs.filter((v) => v.art === 'verkauft').reduce((x, v) => x + netto(v), 0);
       return `<h2>${tagName(t)}${s ? ` <span class="gold">${gold(s)}</span>` : ''}</h2>` + liste(vs, verlaufReihe, '');
     }).join('');
@@ -337,6 +376,7 @@ seite.addEventListener('click', async (ev) => {
   const b = ev.target.closest('button');
   if (!b) return;
   if ('neu' in b.dataset) laden();
+  if ('schnitte' in b.dataset) { alleSchnitte = !alleSchnitte; zeichnen(); }
   if ('push' in b.dataset) {
     b.disabled = true; melden('Richte ein ...');
     try { await pushEinschalten(); zeichnen(); melden('Mitteilungen sind eingeschaltet. Schick dir am besten gleich eine Testmitteilung.'); } catch (f) { melden(f.message); b.disabled = false; }
