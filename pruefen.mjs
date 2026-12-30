@@ -1,0 +1,449 @@
+// Auktionshaus 1.0.0: vergleicht die eigenen Auktionen mit Blizzards Daten.
+// Läuft bei GitHub. Alle gespeicherten Daten sind mit dem Passwort verschlüsselt.
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+import { pathToFileURL } from 'node:url';
+
+const GEBUEHR = 0.05;
+const RUNDEN = 310000;
+const MINUTE = 60000;
+const PUFFER = 20 * MINUTE;       // so viel jünger muss Blizzards Stand sein
+const VERLAUF_TAGE = 90;
+const VERLAUF_MAX = 400;
+const REGION = { 1: 'us', 2: 'kr', 3: 'eu', 4: 'tw' };
+
+export const STANDARD = { verkauft: true, unterboten: true, ruhe: false, von: 22, bis: 7 };
+
+// ------------------------------------------------------------ Verschlüsselung
+const abgeleitet = new Map();
+function schluessel(passwort, salz) {
+  const k = passwort + '|' + salz.toString('base64');
+  if (!abgeleitet.has(k)) abgeleitet.set(k, crypto.pbkdf2Sync(Buffer.from(passwort, 'utf8'), salz, RUNDEN, 64, 'sha256'));
+  return abgeleitet.get(k);
+}
+
+export function verschluesseln(objekt, passwort, altesSalz) {
+  const salz = altesSalz ? Buffer.from(altesSalz, 'base64') : crypto.randomBytes(16);
+  const k = schluessel(passwort, salz);
+  const iv = crypto.randomBytes(16);
+  const c = crypto.createCipheriv('aes-256-cbc', k.subarray(0, 32), iv);
+  const d = Buffer.concat([c.update(zlib.gzipSync(Buffer.from(JSON.stringify(objekt), 'utf8'))), c.final()]);
+  const m = crypto.createHmac('sha256', k.subarray(32)).update(iv).update(d).digest();
+  return { v: 1, s: salz.toString('base64'), iv: iv.toString('base64'), d: d.toString('base64'), m: m.toString('base64') };
+}
+
+export function entschluesseln(paket, passwort) {
+  const b = (x) => Buffer.from(x, 'base64');
+  const k = schluessel(passwort, b(paket.s));
+  const m = crypto.createHmac('sha256', k.subarray(32)).update(b(paket.iv)).update(b(paket.d)).digest();
+  const erwartet = b(paket.m);
+  if (erwartet.length !== m.length || !crypto.timingSafeEqual(m, erwartet)) throw new Error('PASSWORT_FALSCH');
+  const c = crypto.createDecipheriv('aes-256-cbc', k.subarray(0, 32), b(paket.iv));
+  return JSON.parse(zlib.gunzipSync(Buffer.concat([c.update(b(paket.d)), c.final()])).toString('utf8'));
+}
+
+// ------------------------------------------------------------ Auswertung
+export function leererStand() {
+  return { v: 1, blizzard: {}, lauf: 0, eingang: 0, chars: {}, auktionen: [], verlauf: [], items: {}, gemeldet: {}, wartend: [], realms: {}, test: 0, hinweis: '' };
+}
+
+function eintragen(z, a, menge, art, zeit, sicher) {
+  const e = { id: a.id, n: a.n, q: menge, p: a.p, t: zeit, art, ok: !!sicher };
+  z.verlauf.push(e);
+  return e;
+}
+
+// Auktion ist weg: abgelaufen, wenn die Restzeit bis dahin um war, sonst verkauft
+function verschwunden(z, a, zeit) {
+  const um = a.e ? a.e <= zeit + 5 * MINUTE : a.tl === 'SHORT';
+  return eintragen(z, a, a.q, um ? 'abgelaufen' : 'verkauft', zeit, false);
+}
+
+export function eingangVerarbeiten(z, ein) {
+  for (const [name, [text, qualitaet, stufe]] of Object.entries(ein.n || {})) {
+    z.items[name] = { ...(z.items[name] || {}), name: text, sel: qualitaet, stufe };
+  }
+  const abgebrochen = new Map((ein.x || []).map(([id, t]) => [id, t * 1000]));
+
+  for (const c of ein.c || []) {
+    const t = c.t * 1000;
+    const alt = z.chars[c.k];
+    if (alt && t <= alt.t) continue;
+    z.chars[c.k] = { t, r: c.r, g: REGION[c.g] || 'eu' };
+    const da = new Set();
+
+    for (const [id, item, q, status, p, ende, ware, lvl, n] of c.l) {
+      if (status === 1) continue;
+      da.add(id);
+      const a = z.auktionen.find((x) => x.id === id);
+      if (a) {
+        if (t > a.a) {
+          if (q < a.q) eintragen(z, a, a.q - q, 'verkauft', t, true);
+          a.q = q;
+          a.a = t;
+          if (ende) a.e = ende * 1000;
+        }
+      } else {
+        // Fehlalarm: galt als weg, steht im Spiel aber noch drin
+        const weg = z.verlauf.findLastIndex((v) => v.id === id && !v.ok && v.t < t);
+        if (weg >= 0) z.verlauf.splice(weg, 1);
+        z.auktionen.push({ id, item, n, q, q0: q, p, c: c.k, e: ende ? ende * 1000 : 0, a: t, w: ware, lvl, neu: true });
+      }
+    }
+
+    // Im Spiel als verkauft angezeigt: bestätigen oder nachtragen
+    for (const [id, item, q, status, p, , ware, lvl, n] of c.l) {
+      if (status !== 1) continue;
+      const a = z.auktionen.find((x) => x.id === id);
+      const bekannt = z.verlauf.filter((v) => v.id === id);
+      let summe = 0;
+      for (const v of bekannt) {
+        if (v.art !== 'verkauft') v.art = 'verkauft';
+        v.ok = true;
+        summe += v.q;
+      }
+      if (q > summe) eintragen(z, a && !da.has(id) ? a : { id, item, n, p, w: ware, lvl }, q - summe, 'verkauft', t, true);
+      if (a && !da.has(id)) z.auktionen = z.auktionen.filter((x) => x !== a);
+    }
+
+    // Nicht mehr in der vollständigen Liste: weg
+    if (c.voll) {
+      z.auktionen = z.auktionen.filter((a) => {
+        if (a.c !== c.k || da.has(a.id) || a.a >= t) return true;
+        if (!abgebrochen.has(a.id)) verschwunden(z, a, t);
+        return false;
+      });
+    }
+  }
+
+  // Abbrüche sind keine Verkäufe
+  for (const [id, t] of abgebrochen) {
+    z.auktionen = z.auktionen.filter((a) => a.id !== id || a.a > t);
+    z.verlauf = z.verlauf.filter((v) => v.id !== id || v.ok);
+  }
+  z.eingang = ein.z;
+}
+
+function einzelKennung(e) {
+  const i = e.item;
+  const bonus = [...(i.bonus_lists || [])].sort((x, y) => x - y).join('.');
+  return [i.id, bonus, i.pet_species_id || 0, i.pet_quality_id ?? ''].join(':');
+}
+
+// liste: Blizzards Auktionen, S: deren Stand, passt: welche eigenen Auktionen dazugehören
+export function listeVerarbeiten(z, liste, S, passt, ware) {
+  const eigene = z.auktionen.filter(passt);
+  if (!eigene.length) return [];
+  const ids = new Set(z.auktionen.map((a) => a.id));
+  const gefunden = new Map();
+  for (const e of liste) if (ids.has(e.id)) gefunden.set(e.id, e);
+  const neu = [];
+
+  for (const a of eigene) {
+    const e = gefunden.get(a.id);
+    if (e) {
+      a.w = ware ? 1 : 2;
+      const preis = ware ? e.unit_price : e.buyout;
+      if (preis) a.p = preis;
+      a.kennung = ware ? String(e.item.id) : einzelKennung(e);
+      if (S > a.a) {
+        if (e.quantity < a.q) neu.push(eintragen(z, a, a.q - e.quantity, 'verkauft', S, false));
+        a.q = e.quantity;
+        a.tl = e.time_left;
+        a.a = S;
+      }
+    } else if (a.w && S > a.a + PUFFER) {
+      neu.push(verschwunden(z, a, S));
+      a.weg = true;
+    }
+  }
+  z.auktionen = z.auktionen.filter((a) => !a.weg);
+
+  // Billigster Preis der anderen
+  const billigste = new Map();
+  for (const a of eigene) if (a.kennung && !a.weg) billigste.set(a.kennung, 0);
+  for (const e of liste) {
+    if (ids.has(e.id)) continue;
+    const k = ware ? String(e.item.id) : einzelKennung(e);
+    if (!billigste.has(k)) continue;
+    const p = ware ? e.unit_price : e.buyout;
+    if (p && (!billigste.get(k) || p < billigste.get(k))) billigste.set(k, p);
+  }
+  for (const a of eigene) if (billigste.has(a.kennung)) a.u = billigste.get(a.kennung);
+  return neu;
+}
+
+// Pro Item nur einmal melden, bis man wieder der Billigste ist
+export function unterbotenPruefen(z) {
+  const gruppen = new Map();
+  for (const a of z.auktionen) {
+    if (!a.kennung) continue;
+    const g = gruppen.get(a.kennung) || { n: a.n, p: Infinity, u: a.u || 0, alt: false };
+    g.p = Math.min(g.p, a.p);
+    if (!a.neu) g.alt = true;
+    gruppen.set(a.kennung, g);
+  }
+  const melden = [];
+  const merken = {};
+  for (const [k, g] of gruppen) {
+    if (!g.u || g.u >= g.p) continue;
+    merken[k] = 1;
+    // Schon beim Einstellen teurer als andere: keine Meldung
+    if (!z.gemeldet[k] && g.alt) melden.push(g);
+  }
+  z.gemeldet = merken;
+  for (const a of z.auktionen) if (a.kennung) delete a.neu;
+  return melden;
+}
+
+export function aufraeumen(z, jetzt) {
+  z.verlauf = z.verlauf.filter((v) => jetzt - v.t < VERLAUF_TAGE * 86400000).sort((a, b) => a.t - b.t).slice(-VERLAUF_MAX);
+  const benutzt = new Set([...z.auktionen, ...z.verlauf].map((x) => x.n));
+  for (const k of Object.keys(z.items)) if (!benutzt.has(k)) delete z.items[k];
+}
+
+// ------------------------------------------------------------ Mitteilungen
+export function gold(kupfer) {
+  const g = kupfer / 10000;
+  return g.toLocaleString('de-DE', g >= 100 ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' g';
+}
+
+export function istRuhe(e, jetzt) {
+  if (!e.ruhe || e.von === e.bis) return false;
+  const h = Number(new Intl.DateTimeFormat('de-DE', { hour: 'numeric', hourCycle: 'h23', timeZone: 'Europe/Berlin' }).format(jetzt).replace(/\D/g, ''));
+  return e.von < e.bis ? h >= e.von && h < e.bis : h >= e.von || h < e.bis;
+}
+
+export function mitteilungen(z, e, verkaeufe, unterboten) {
+  const name = (n) => z.items[n]?.name || 'Item';
+  const liste = [];
+  const v = verkaeufe.filter((x) => x.art === 'verkauft');
+  if (e.verkauft && v.length) {
+    const summe = v.reduce((s, x) => s + x.q * x.p, 0) * (1 - GEBUEHR);
+    const zeilen = new Map();
+    for (const x of v) zeilen.set(x.n, (zeilen.get(x.n) || 0) + x.q);
+    const text = [...zeilen].slice(0, 4).map(([n, q]) => `${q.toLocaleString('de-DE')}x ${name(n)}`);
+    if (zeilen.size > 4) text.push(`und ${zeilen.size - 4} weitere`);
+    liste.push({ titel: `Verkauft: ${gold(summe)}`, text: text.join('\n') });
+  }
+  if (e.unterboten && unterboten.length) {
+    const text = unterboten.slice(0, 4).map((g) => `${name(g.n)}: ${gold(g.u)} statt ${gold(g.p)}`);
+    if (unterboten.length > 4) text.push(`und ${unterboten.length - 4} weitere`);
+    liste.push({ titel: 'Unterboten', text: text.join('\n') });
+  }
+  return liste;
+}
+
+const b64u = (x) => Buffer.from(x).toString('base64url');
+
+// Web Push nach RFC 8291 und 8292
+export function pushAnfrage(abo, vapid, inhalt, absender, jetzt = Date.now()) {
+  const ihr = Buffer.from(abo.keys.p256dh, 'base64url');
+  const auth = Buffer.from(abo.keys.auth, 'base64url');
+  const ich = crypto.createECDH('prime256v1');
+  const meinOeffentlich = ich.generateKeys();
+  const geheim = ich.computeSecret(ihr);
+  const salz = crypto.randomBytes(16);
+  const hkdf = (ikm, s, info, n) => Buffer.from(crypto.hkdfSync('sha256', ikm, s, info, n));
+  const ikm = hkdf(geheim, auth, Buffer.concat([Buffer.from('WebPush: info\0'), ihr, meinOeffentlich]), 32);
+  const cek = hkdf(ikm, salz, Buffer.from('Content-Encoding: aes128gcm\0'), 16);
+  const nonce = hkdf(ikm, salz, Buffer.from('Content-Encoding: nonce\0'), 12);
+  const c = crypto.createCipheriv('aes-128-gcm', cek, nonce);
+  const daten = Buffer.concat([c.update(Buffer.concat([Buffer.from(JSON.stringify(inhalt)), Buffer.from([2])])), c.final(), c.getAuthTag()]);
+  const groesse = Buffer.alloc(4);
+  groesse.writeUInt32BE(4096);
+  const body = Buffer.concat([salz, groesse, Buffer.from([meinOeffentlich.length]), meinOeffentlich, daten]);
+
+  const kopf = b64u(JSON.stringify({ typ: 'JWT', alg: 'ES256' }));
+  const last = b64u(JSON.stringify({ aud: new URL(abo.endpoint).origin, exp: Math.floor(jetzt / 1000) + 12 * 3600, sub: absender }));
+  const key = crypto.createPrivateKey({ key: vapid.jwk, format: 'jwk' });
+  const sig = crypto.sign('sha256', Buffer.from(`${kopf}.${last}`), { key, dsaEncoding: 'ieee-p1363' });
+  return {
+    body,
+    headers: {
+      Authorization: `vapid t=${kopf}.${last}.${b64u(sig)}, k=${vapid.oeffentlich}`,
+      'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream', TTL: '43200', Urgency: 'normal',
+    },
+  };
+}
+
+// ------------------------------------------------------------ GitHub und Blizzard
+export function umgebung(env, holen = fetch) {
+  const [besitzer] = env.GITHUB_REPOSITORY.split('/');
+  const api = `https://api.github.com/repos/${env.GITHUB_REPOSITORY}`;
+  const kopf = { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: 'application/vnd.github+json', 'User-Agent': besitzer, 'X-GitHub-Api-Version': '2022-11-28' };
+
+  async function gh(pfad, opt = {}) {
+    const r = await holen(api + pfad, { ...opt, headers: { ...kopf, ...(opt.headers || {}) } });
+    if (r.status === 404) return null;
+    if (!r.ok) throw Object.assign(new Error(`GitHub ${r.status} bei ${pfad}`), { status: r.status });
+    return r.status === 204 ? {} : r.json();
+  }
+
+  let zugang;
+  async function blizzard(region, pfad, art = 'dynamic') {
+    if (!zugang) {
+      const r = await holen('https://oauth.battle.net/token', {
+        method: 'POST', body: 'grant_type=client_credentials',
+        headers: { Authorization: 'Basic ' + Buffer.from(`${env.BLIZZARD_ID}:${env.BLIZZARD_SECRET}`).toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' },
+      });
+      if (!r.ok) throw new Error('Anmeldung bei Blizzard fehlgeschlagen. Stimmen BLIZZARD_ID und BLIZZARD_SECRET?');
+      zugang = (await r.json()).access_token;
+    }
+    const url = `https://${region}.api.blizzard.com${pfad}${pfad.includes('?') ? '&' : '?'}namespace=${art}-${region}&locale=de_DE`;
+    const r = await holen(url, { headers: { Authorization: `Bearer ${zugang}` } });
+    if (!r.ok) throw Object.assign(new Error(`Blizzard ${r.status} bei ${pfad}`), { status: r.status });
+    return r;
+  }
+
+  return {
+    blizzard, holen,
+    async zweigSichern() {
+      if (await gh('/git/ref/heads/daten')) return;
+      const h = await gh(`/git/ref/heads/${env.HAUPTZWEIG || 'main'}`);
+      await gh('/git/refs', { method: 'POST', body: JSON.stringify({ ref: 'refs/heads/daten', sha: h.object.sha }) });
+    },
+    async lesen(datei) {
+      const d = await gh(`/contents/${datei}?ref=daten`);
+      return d ? { sha: d.sha, paket: JSON.parse(Buffer.from(d.content, 'base64').toString('utf8')) } : null;
+    },
+    async schreiben(datei, paket, sha) {
+      await gh(`/contents/${datei}`, {
+        method: 'PUT',
+        body: JSON.stringify({ message: 'Stand', branch: 'daten', sha, content: Buffer.from(JSON.stringify(paket)).toString('base64') }),
+      });
+    },
+    // Sonst schaltet GitHub geplante Läufe nach 60 ruhigen Tagen ab
+    async wachHalten() {
+      try { await gh('/actions/workflows/auktionshaus.yml/enable', { method: 'PUT' }); } catch { /* nicht schlimm */ }
+    },
+  };
+}
+
+// ------------------------------------------------------------ Ablauf
+export async function lauf(env, u, jetzt = Date.now(), log = console.log) {
+  for (const k of ['BLIZZARD_ID', 'BLIZZARD_SECRET', 'PASSWORT']) {
+    if (!env[k]) throw new Error(`Bei GitHub fehlt das Secret ${k}.`);
+  }
+  const pw = env.PASSWORT.trim();
+  await u.zweigSichern();
+  const alt = await u.lesen('stand.json');
+  let z = leererStand();
+  if (alt) {
+    try {
+      z = { ...z, ...entschluesseln(alt.paket, pw) };
+    } catch {
+      throw new Error('stand.json passt nicht zum Passwort. Altes Passwort wieder eintragen oder den Zweig "daten" löschen.');
+    }
+  }
+  z.hinweis = '';
+
+  let einst = { ...STANDARD };
+  const e = await u.lesen('einstellungen.json');
+  if (e) {
+    try { einst = { ...einst, ...entschluesseln(e.paket, pw) }; } catch { z.hinweis = 'Das Passwort in der App stimmt nicht mit GitHub überein.'; }
+  }
+
+  let neuerEingang = false;
+  const ein = await u.lesen('eingang.json');
+  if (ein) {
+    try {
+      const d = entschluesseln(ein.paket, pw);
+      if (d.z !== z.eingang || (d.c || []).some((c) => !z.chars[c.k] || c.t * 1000 > z.chars[c.k].t)) {
+        eingangVerarbeiten(z, d);
+        neuerEingang = true;
+      }
+    } catch (f) {
+      if (f.message !== 'PASSWORT_FALSCH') throw f;
+      z.hinweis = 'Das Passwort im PC-Programm stimmt nicht mit GitHub überein.';
+    }
+  }
+
+  // Blizzards Listen: Stapelware je Region, Einzelstücke je Server
+  const verkaeufe = [];
+  const quellen = new Map();
+  for (const a of z.auktionen) {
+    const c = z.chars[a.c];
+    if (a.w !== 2) quellen.set(`ware-${c.g}`, { region: c.g, pfad: '/data/wow/auctions/commodities', ware: true, passt: (x) => x.w !== 2 && z.chars[x.c].g === c.g });
+    if (a.w !== 1 && c.r) {
+      const k = `${c.g}-${c.r}`;
+      if (!z.realms[k]) {
+        try {
+          const r = await (await u.blizzard(c.g, `/data/wow/search/connected-realm?realms.id=${c.r}`)).json();
+          z.realms[k] = r.results?.[0]?.data?.id || c.r;
+        } catch (f) { log('Server nicht gefunden:', f.message); continue; }
+      }
+      const cr = z.realms[k];
+      quellen.set(`server-${c.g}-${cr}`, { region: c.g, pfad: `/data/wow/connected-realm/${cr}/auctions`, ware: false, passt: (x) => x.w !== 1 && z.realms[`${z.chars[x.c].g}-${z.chars[x.c].r}`] === cr });
+    }
+  }
+  for (const [name, q] of quellen) {
+    try {
+      const r = await u.blizzard(q.region, q.pfad);
+      const S = Date.parse(r.headers.get('last-modified')) || jetzt;
+      if (S === z.blizzard[name] && !neuerEingang) {
+        await r.body?.cancel();
+        log(name, 'unverändert');
+        continue;
+      }
+      const liste = (await r.json()).auctions || [];
+      if (!liste.length) { log(name, 'leer, übersprungen'); continue; }
+      verkaeufe.push(...listeVerarbeiten(z, liste, S, q.passt, q.ware));
+      z.blizzard[name] = S;
+      log(name, liste.length, 'Auktionen, Stand', new Date(S).toISOString());
+    } catch (f) {
+      log('Fehler bei', name, f.message);
+      z.hinweis ||= 'Blizzard war beim letzten Lauf nicht erreichbar.';
+      if (/fehlgeschlagen/.test(f.message)) throw f;
+    }
+  }
+  for (const k of Object.keys(z.blizzard)) if (!quellen.has(k)) delete z.blizzard[k];
+  const unterboten = unterbotenPruefen(z);
+
+  // Symbole
+  let geholt = 0;
+  for (const [name, i] of Object.entries(z.items)) {
+    if (i.bild !== undefined || geholt++ >= 40) continue;
+    try {
+      const id = name.match(/^i(\d+)/)[1];
+      const m = await (await u.blizzard('eu', `/data/wow/media/item/${id}`, 'static')).json();
+      i.bild = m.assets?.find((x) => x.key === 'icon')?.value || '';
+    } catch (f) { if (f.status === 404) i.bild = ''; }
+  }
+
+  // Mitteilungen
+  z.wartend.push(...mitteilungen(z, einst, verkaeufe, unterboten));
+  z.wartend = z.wartend.slice(-6);
+  const senden = [];
+  if (einst.test && einst.test !== z.test) {
+    z.test = einst.test;
+    senden.push({ titel: 'Auktionshaus', text: 'Mitteilungen funktionieren.' });
+  }
+  if (!istRuhe(einst, jetzt)) senden.push(...z.wartend.splice(0));
+  if (!einst.push) z.wartend = [];
+  else {
+    for (const m of senden) {
+      try {
+        const p = pushAnfrage(einst.push.abo, einst.push.vapid, m, `https://github.com/${env.GITHUB_REPOSITORY}`);
+        const r = await u.holen(einst.push.abo.endpoint, { method: 'POST', ...p });
+        log('Mitteilung:', r.status);
+        if (r.status === 404 || r.status === 410) z.hinweis = 'Mitteilungen sind abgelaufen. Bitte in der Verwaltung neu einschalten.';
+        else if (!r.ok) z.hinweis = `Mitteilung nicht zugestellt (Fehler ${r.status}).`;
+      } catch (f) { log('Mitteilung fehlgeschlagen:', f.message); z.hinweis = 'Mitteilung konnte nicht gesendet werden.'; }
+    }
+  }
+
+  z.lauf = jetzt;
+  aufraeumen(z, jetzt);
+  await u.schreiben('stand.json', verschluesseln(z, pw, alt?.paket.s), alt?.sha);
+  await u.wachHalten();
+  log(`Fertig: ${z.auktionen.length} laufend, ${verkaeufe.length} Änderungen`);
+  return z;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  lauf(process.env, umgebung(process.env)).catch((f) => {
+    console.error('FEHLER:', f.message);
+    process.exit(1);
+  });
+}

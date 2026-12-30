@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#1c1e22">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Auktionshaus">
+<title>Auktionshaus</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-180.png">
+<style>
+:root{--bg:#1c1e22;--karte:#26292e;--karte2:#30343a;--linie:#3a3e45;--text:#e9e9ec;--leise:#a0a4ac;--gold:#e8b84a;--gruen:#6fcf7c;--rot:#f07f78;--orange:#f0a55a;color-scheme:dark}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+body{padding:env(safe-area-inset-top) 0 calc(76px + env(safe-area-inset-bottom));min-height:100vh}
+main{max-width:620px;margin:0 auto;padding:14px 16px}
+h1{font-size:26px;margin:6px 0 2px;letter-spacing:-.3px}
+h2{font-size:16px;margin:22px 0 8px;font-weight:600}
+.leise{color:var(--leise)}.klein{font-size:13.5px}
+.karte{background:var(--karte);border-radius:14px;padding:14px;margin-bottom:10px}
+.kopf{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:12px}
+.gross{font-size:34px;font-weight:700;color:var(--gold);font-variant-numeric:tabular-nums;letter-spacing:-.5px;line-height:1.15}
+.zwei{display:grid;grid-template-columns:1fr 1fr;gap:10px}.zwei .karte{margin:0}
+.wert{font-size:20px;font-weight:650;font-variant-numeric:tabular-nums}
+.liste{background:var(--karte);border-radius:14px;overflow:hidden}
+.reihe{display:flex;gap:12px;padding:12px 14px;align-items:center;border-top:1px solid var(--linie)}
+.reihe:first-child{border-top:0}
+.reihe img,.reihe .ohne{width:40px;height:40px;border-radius:8px;flex:none;background:var(--karte2);border:1px solid var(--linie)}
+.mitte{flex:1;min-width:0}.name{font-weight:600;overflow-wrap:anywhere}
+.rechts{text-align:right;flex:none;font-variant-numeric:tabular-nums}
+.balken{height:5px;border-radius:3px;background:var(--karte2);margin-top:7px;overflow:hidden}.balken i{display:block;height:100%;background:var(--gruen);border-radius:3px}
+.marke{display:inline-block;font-size:12.5px;font-weight:600;color:var(--orange);margin-top:3px}
+.gruen{color:var(--gruen)}.rot{color:var(--rot)}.gold{color:var(--gold)}
+.hinweis{background:#3b2f1f;color:#f5d3a4;border-radius:12px;padding:12px 14px;margin-bottom:12px}
+.fehler{background:#3f2624;color:#f8c0bb}
+button{font:inherit;color:var(--text);background:var(--karte2);border:1px solid var(--linie);border-radius:11px;padding:11px 16px;min-height:44px;cursor:pointer}
+button.haupt{background:var(--gold);border-color:var(--gold);color:#231b06;font-weight:650;width:100%}
+button:disabled{opacity:.5}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.rund{padding:0;width:44px;flex:none;display:grid;place-items:center;border-radius:50%}
+.rund.dreht svg{animation:d 1s linear infinite}@keyframes d{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.rund.dreht svg{animation:none}}
+label.feld{display:block;margin-bottom:14px}label.feld span{display:block;margin-bottom:5px}
+input,select{font:inherit;color:var(--text);background:#17191c;border:1px solid var(--linie);border-radius:10px;padding:11px 12px;width:100%;min-height:44px}
+.schalter{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:12px 14px;border-top:1px solid var(--linie);min-height:52px}
+.schalter:first-child{border-top:0}
+.schalter input{appearance:none;-webkit-appearance:none;width:50px;min-height:30px;height:30px;border-radius:15px;background:#4a4e56;border:0;padding:0;position:relative;flex:none;transition:background .15s}
+.schalter input::after{content:"";position:absolute;width:26px;height:26px;border-radius:50%;background:#fff;top:2px;left:2px;transition:left .15s}
+.schalter input:checked{background:var(--gruen)}.schalter input:checked::after{left:22px}
+.schalter select{width:auto}
+nav{position:fixed;left:0;right:0;bottom:0;background:#212327;border-top:1px solid var(--linie);display:flex;padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;background:none;border:0;border-radius:0;color:var(--leise);font-size:12px;padding:8px 2px 9px;display:flex;flex-direction:column;align-items:center;gap:3px}
+nav button[aria-current=page]{color:var(--gold)}
+svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.leer{padding:26px 18px;text-align:center;color:var(--leise)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main id="seite"></main>
+<nav id="leiste" hidden>
+  <button data-tab="start"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9H4z"/><path d="M10 20v-6h4v6"/></svg>Start</button>
+  <button data-tab="auktionen"><svg viewBox="0 0 24 24"><path d="M13 4l7 7M10 7l7 7M12 5l-4 4M19 12l-4 4M12 12l-8 8"/></svg>Auktionen</button>
+  <button data-tab="verlauf"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg>Verlauf</button>
+  <button data-tab="verwaltung"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Verwaltung</button>
+</nav>
+<script>
+'use strict';
+const VERSION = '1.0.0';
+const GEBUEHR = 0.05, RUNDEN = 310000;
+const STANDARD = { verkauft: true, unterboten: true, ruhe: false, von: 22, bis: 7 };
+const $ = (s, w = document) => w.querySelector(s);
+const seite = $('#seite');
+
+// ------------------------------------------------ Speicher auf dem Gerät
+const lager = {
+  lesen(k) { try { return JSON.parse(localStorage.getItem('ah-' + k)); } catch { return null; } },
+  schreiben(k, v) { try { v == null ? localStorage.removeItem('ah-' + k) : localStorage.setItem('ah-' + k, JSON.stringify(v)); } catch { /* voll oder gesperrt */ } },
+};
+let zugang = lager.lesen('zugang');
+let stand = lager.lesen('stand');
+let einst = null, einstSha = null;
+let tab = 'start', laedt = false, fehler = '', geholt = 0;
+
+// ------------------------------------------------ Hilfen
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const zahl = (n) => n.toLocaleString('de-DE');
+function gold(k) {
+  const g = k / 10000;
+  return g.toLocaleString('de-DE', Math.abs(g) >= 100 || g === 0 ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' g';
+}
+const uhr = (t) => new Date(t).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+const tagStart = (t) => new Date(t).setHours(0, 0, 0, 0);
+function wochenStart() { const d = new Date(tagStart(Date.now())); d.setDate(d.getDate() - (d.getDay() + 6) % 7); return d.getTime(); }
+function tagName(t) {
+  const heute = tagStart(Date.now()), d = new Date(heute); d.setDate(d.getDate() - 1);
+  if (t >= heute) return 'Heute';
+  if (t >= d.getTime()) return 'Gestern';
+  return new Date(t).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+const wann = (t) => (t >= tagStart(Date.now()) ? '' : new Date(t).toLocaleDateString('de-DE', { day: 'numeric', month: 'numeric' }) + ', ') + uhr(t) + ' Uhr';
+function rest(a) {
+  if (a.e) {
+    const m = Math.round((a.e - Date.now()) / 60000);
+    if (m <= 0) return 'läuft gerade ab';
+    if (m < 60) return `noch ${m} Min.`;
+    return m < 2880 ? `noch ${Math.round(m / 60)} Std.` : `noch ${Math.round(m / 1440)} Tage`;
+  }
+  return { SHORT: 'unter 30 Min.', MEDIUM: 'unter 2 Std.', LONG: 'unter 12 Std.', VERY_LONG: 'über 12 Std.' }[a.tl] || '';
+}
+const netto = (v) => v.q * v.p * (1 - GEBUEHR);
+const item = (n) => (stand.items || {})[n] || { name: 'Item' };
+const SELTEN = ['#9d9d9d', '#e9e9ec', '#5fd35f', '#5aa2f0', '#c08af0', '#f0a55a'];
+const itemName = (n) => { const i = item(n); return `<span style="color:${SELTEN[i.sel] || SELTEN[1]}">${esc(i.name)}</span>${i.stufe ? ` <span class="leise klein">Stufe ${i.stufe}</span>` : ''}`; };
+const bild = (n) => { const b = item(n).bild; return b && /^https:\/\/[\w.-]+\//.test(b) ? `<img src="${esc(b)}" alt="" loading="lazy">` : '<div class="ohne"></div>'; };
+
+// ------------------------------------------------ Verschlüsselung
+const b64 = (u) => { let s = ''; for (const x of new Uint8Array(u)) s += String.fromCharCode(x); return btoa(s); };
+const von64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const b64u = (u) => b64(u).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const keys = new Map();
+async function schluessel(salz64) {
+  const k = zugang.passwort + '|' + salz64;
+  if (!keys.has(k)) {
+    const roh = await crypto.subtle.importKey('raw', new TextEncoder().encode(zugang.passwort), 'PBKDF2', false, ['deriveBits']);
+    const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: von64(salz64), iterations: RUNDEN }, roh, 512));
+    keys.set(k, {
+      enc: await crypto.subtle.importKey('raw', bits.slice(0, 32), 'AES-CBC', false, ['encrypt', 'decrypt']),
+      mac: await crypto.subtle.importKey('raw', bits.slice(32), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']),
+    });
+  }
+  return keys.get(k);
+}
+const strom = async (daten, s) => new Uint8Array(await new Response(new Blob([daten]).stream().pipeThrough(s)).arrayBuffer());
+const zusammen = (a, b) => { const r = new Uint8Array(a.length + b.length); r.set(a); r.set(b, a.length); return r; };
+async function entschluesseln(p) {
+  const k = await schluessel(p.s), iv = von64(p.iv), d = von64(p.d);
+  if (!await crypto.subtle.verify('HMAC', k.mac, von64(p.m), zusammen(iv, d))) throw new Error('Das Passwort stimmt nicht.');
+  const roh = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-CBC', iv }, k.enc, d));
+  return JSON.parse(new TextDecoder().decode(await strom(roh, new DecompressionStream('gzip'))));
+}
+async function verschluesseln(o) {
+  const s = b64(crypto.getRandomValues(new Uint8Array(16))), k = await schluessel(s), iv = crypto.getRandomValues(new Uint8Array(16));
+  const roh = await strom(new TextEncoder().encode(JSON.stringify(o)), new CompressionStream('gzip'));
+  const d = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv }, k.enc, roh));
+  return { v: 1, s, iv: b64(iv), d: b64(d), m: b64(await crypto.subtle.sign('HMAC', k.mac, zusammen(iv, d))) };
+}
+
+// ------------------------------------------------ GitHub
+async function gh(pfad, opt = {}) {
+  let r;
+  try {
+    r = await fetch(`https://api.github.com/repos/${encodeURIComponent(zugang.besitzer)}/${encodeURIComponent(zugang.projekt)}${pfad}`, {
+      cache: 'no-store', ...opt,
+      headers: { Authorization: 'Bearer ' + zugang.schluessel, Accept: 'application/vnd.github+json' },
+    });
+  } catch { throw new Error('Keine Verbindung zu GitHub.'); }
+  if (r.status === 404) return null;
+  if (r.status === 401) throw new Error('Der GitHub-Schlüssel ist ungültig oder abgelaufen.');
+  if (r.status === 403) throw new Error('Der GitHub-Schlüssel darf das nicht. Er braucht „Contents: Read and write“ für dieses Projekt.');
+  if (!r.ok) throw Object.assign(new Error('GitHub meldet Fehler ' + r.status + '.'), { status: r.status });
+  return r.json();
+}
+async function lesen(datei) {
+  const d = await gh(`/contents/${datei}?ref=daten`);
+  return d && { sha: d.sha, inhalt: await entschluesseln(JSON.parse(new TextDecoder().decode(von64(d.content.replace(/\s/g, ''))))) };
+}
+async function einstSpeichern() {
+  const paket = b64(new TextEncoder().encode(JSON.stringify(await verschluesseln(einst))));
+  for (let versuch = 0; ; versuch++) {
+    try {
+      const r = await gh('/contents/einstellungen.json', { method: 'PUT', body: JSON.stringify({ message: 'Einstellungen', branch: 'daten', content: paket, ...(einstSha ? { sha: einstSha } : {}) }) });
+      if (!r) throw new Error('Bei GitHub fehlt noch der Zweig „daten“. Starte dort zuerst einmal den Lauf.');
+      einstSha = r.content.sha;
+      return;
+    } catch (f) {
+      if (versuch || ![409, 422].includes(f.status)) throw f;
+      einstSha = (await gh('/contents/einstellungen.json?ref=daten'))?.sha || null;
+    }
+  }
+}
+async function laden() {
+  if (laedt || !zugang) return;
+  laedt = true; zeichnen();
+  try {
+    const [s, e] = await Promise.all([lesen('stand.json'), einst ? null : lesen('einstellungen.json')]);
+    if (s) { stand = s.inhalt; lager.schreiben('stand', stand); }
+    if (!einst) { einst = { ...STANDARD, ...(e ? e.inhalt : {}) }; einstSha = e ? e.sha : null; }
+    fehler = s ? '' : 'Noch keine Daten. Starte bei GitHub einmal den Lauf „Auktionshaus“.';
+    geholt = Date.now();
+  } catch (f) { fehler = f.message; }
+  laedt = false; zeichnen();
+}
+
+// ------------------------------------------------ Ansichten
+const pfeil = '<svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 5v6h-6"/></svg>';
+function kopf(titel) {
+  const st = Object.values(stand?.blizzard || {});
+  const text = st.length ? 'Stand von Blizzard: ' + wann(Math.max(...st)) : stand?.lauf ? 'Letzter Lauf: ' + wann(stand.lauf) : '';
+  return `<div class="kopf"><div><h1>${titel}</h1><div class="leise klein">${text}</div></div><button class="rund ${laedt ? 'dreht' : ''}" data-neu aria-label="Neu laden">${pfeil}</button></div>`
+    + (fehler ? `<div class="hinweis fehler" role="alert">${esc(fehler)}</div>` : '')
+    + (stand?.hinweis ? `<div class="hinweis">${esc(stand.hinweis)}</div>` : '');
+}
+const unterboten = (a) => a.u && a.u < a.p;
+function auktionReihe(a) {
+  const weg = a.q0 - a.q;
+  return `<div class="reihe">${bild(a.n)}<div class="mitte"><div class="name">${itemName(a.n)}</div>
+    <div class="leise klein">${a.q0 > 1 ? `${zahl(a.q)} von ${zahl(a.q0)} übrig` : '1 Stück'}${rest(a) ? ', ' + rest(a) : ''}</div>
+    ${unterboten(a) ? `<div class="marke">Unterboten: ab ${gold(a.u)}</div>` : ''}
+    ${weg > 0 ? `<div class="balken"><i style="width:${Math.min(100, weg / a.q0 * 100)}%"></i></div>` : ''}</div>
+    <div class="rechts"><div class="gold">${gold(a.p)}</div>${a.q > 1 ? '<div class="leise klein">pro Stück</div>' : ''}</div></div>`;
+}
+const ART = { verkauft: 'Verkauft', abgelaufen: 'Abgelaufen' };
+function verlaufReihe(v, mitTag) {
+  const ja = v.art === 'verkauft';
+  return `<div class="reihe">${bild(v.n)}<div class="mitte"><div class="name">${v.q > 1 ? zahl(v.q) + 'x ' : ''}${itemName(v.n)}</div>
+    <div class="leise klein">${ART[v.art] || ''}${v.ok ? '' : ' (vermutlich)'}, ${mitTag === true ? wann(v.t) : uhr(v.t) + ' Uhr'}</div></div>
+    <div class="rechts">${ja ? `<div class="gruen">+${gold(netto(v))}</div>${v.q > 1 ? `<div class="leise klein">je ${gold(v.p)}</div>` : ''}` : '<div class="leise">zurück</div>'}</div></div>`;
+}
+const liste = (l, f, leer) => l.length ? `<div class="liste">${l.map(f).join('')}</div>` : `<div class="karte leer">${leer}</div>`;
+
+const seiten = {
+  start() {
+    const v = (stand?.verlauf || []).filter((x) => x.art === 'verkauft'), l = stand?.auktionen || [];
+    const seit = (t) => v.filter((x) => x.t >= t).reduce((s, x) => s + netto(x), 0);
+    const wert = l.reduce((s, a) => s + netto(a), 0), u = l.filter(unterboten).length;
+    return kopf('Auktionshaus') + `<div class="karte"><div class="leise">Heute verdient</div><div class="gross">${gold(seit(tagStart(Date.now())))}</div></div>
+      <div class="zwei"><div class="karte"><div class="leise klein">Diese Woche</div><div class="wert">${gold(seit(wochenStart()))}</div></div>
+      <div class="karte"><div class="leise klein">Laufende Auktionen</div><div class="wert">${gold(wert)}</div></div></div>
+      <h2>${l.length} ${l.length === 1 ? 'Auktion läuft' : 'Auktionen laufen'}${u ? `, <span style="color:var(--orange)">${u} unterboten</span>` : ''}</h2>
+      <h2>Zuletzt verkauft</h2>` + liste([...v].sort((a, b) => b.t - a.t).slice(0, 5), (v) => verlaufReihe(v, true), 'Noch nichts verkauft.')
+      + '<p class="leise klein">Gold immer nach 5 % Gebühr. „Vermutlich“ heißt: Die Auktion ist bei Blizzard weg. Sicher ist es, sobald du wieder im Auktionshaus warst.</p>';
+  },
+  auktionen() {
+    const l = [...(stand?.auktionen || [])].sort((a, b) => (unterboten(b) ? 1 : 0) - (unterboten(a) ? 1 : 0) || netto(b) - netto(a));
+    const t = Math.max(0, ...Object.values(stand?.chars || {}).map((c) => c.t));
+    return kopf('Auktionen') + liste(l, auktionReihe, 'Keine laufenden Auktionen bekannt.')
+      + (t ? `<p class="leise klein">Aus dem Spiel gelesen: ${wann(t)}. Neue Auktionen kommen über das PC-Programm.</p>` : '<p class="leise klein">Öffne im Spiel das Auktionshaus, logg aus und starte das PC-Programm.</p>');
+  },
+  verlauf() {
+    const l = [...(stand?.verlauf || [])].sort((a, b) => b.t - a.t);
+    if (!l.length) return kopf('Verlauf') + '<div class="karte leer">Hier stehen später deine Verkäufe.</div>';
+    const tage = new Map();
+    for (const v of l) { const t = tagStart(v.t); tage.set(t, [...(tage.get(t) || []), v]); }
+    return kopf('Verlauf') + [...tage].map(([t, vs]) => {
+      const s = vs.filter((v) => v.art === 'verkauft').reduce((x, v) => x + netto(v), 0);
+      return `<h2>${tagName(t)}${s ? ` <span class="gold">${gold(s)}</span>` : ''}</h2>` + liste(vs, verlaufReihe, '');
+    }).join('');
+  },
+  verwaltung() {
+    const e = einst || STANDARD, an = !!e.push, aus = einst ? '' : 'disabled';
+    const stunden = (n, w) => `<select data-zahl="${n}" ${aus} aria-label="${n}">${[...Array(24).keys()].map((h) => `<option value="${h}" ${h === w ? 'selected' : ''}>${h} Uhr</option>`).join('')}</select>`;
+    const sch = (n, t) => `<label class="schalter"><span>${t}</span><input type="checkbox" role="switch" data-schalter="${n}" ${e[n] ? 'checked' : ''} ${aus}></label>`;
+    return kopf('Verwaltung') + `<h2>Mitteilungen</h2>
+      <div class="liste">${sch('verkauft', 'Wenn etwas verkauft ist')}${sch('unterboten', 'Wenn mich jemand unterbietet')}${sch('ruhe', 'Ruhezeit')}
+      ${e.ruhe ? `<div class="schalter"><span>Von</span>${stunden('von', e.von)}</div><div class="schalter"><span>Bis</span>${stunden('bis', e.bis)}</div>` : ''}</div>
+      <p class="leise klein" id="meldung" role="status">${an ? 'Mitteilungen sind eingerichtet. In der Ruhezeit wird gesammelt und danach geschickt.' : 'Mitteilungen sind noch nicht eingerichtet.'}</p>
+      <button class="haupt" data-push ${aus}>${an ? 'Auf diesem Gerät neu einrichten' : 'Mitteilungen einschalten'}</button>
+      ${an ? '<p><button data-test style="width:100%">Testmitteilung schicken</button></p>' : ''}
+      <h2>Zugang</h2><div class="karte"><div>${esc(zugang.besitzer)}/${esc(zugang.projekt)}</div><div class="leise klein">Passwort und Schlüssel liegen nur auf diesem Gerät.</div></div>
+      <button data-abmelden style="width:100%">Zugang auf diesem Gerät löschen</button>
+      <p class="leise klein">Auktionshaus ${VERSION}${stand?.lauf ? '. Letzter Lauf bei GitHub: ' + wann(stand.lauf) : ''}</p>`;
+  },
+};
+
+function anmeldung(meldung = '') {
+  const amIphone = /iPhone|iPad/.test(navigator.userAgent), app = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  $('#leiste').hidden = true;
+  const b = location.hostname.endsWith('.github.io') ? location.hostname.split('.')[0] : '', p = location.pathname.split('/')[1] || '';
+  seite.innerHTML = `<h1>Auktionshaus</h1><p class="leise">Einmal einrichten, dann bleibt der Zugang auf diesem Gerät gespeichert.</p>
+    ${amIphone && !app ? '<div class="hinweis">Leg die App zuerst auf den Home-Bildschirm: Teilen, dann „Zum Home-Bildschirm“. Öffne sie von dort und richte sie dann ein.</div>' : ''}
+    <div class="hinweis fehler" role="alert" ${meldung ? '' : 'hidden'}>${esc(meldung)}</div>
+    <form class="karte"><label class="feld"><span>GitHub-Name</span><input name="besitzer" required autocapitalize="off" autocorrect="off" value="${esc(b)}"></label>
+    <label class="feld"><span>Projekt</span><input name="projekt" required autocapitalize="off" autocorrect="off" value="${esc(p)}"></label>
+    <label class="feld"><span>GitHub-Schlüssel</span><input name="schluessel" type="password" required autocomplete="off" placeholder="github_pat_..."></label>
+    <label class="feld"><span>Passwort für die Daten</span><input name="passwort" type="password" required autocomplete="off"></label>
+    <button class="haupt">Einrichten</button></form>`;
+  $('form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = Object.fromEntries([...new FormData(ev.target)].map(([k, v]) => [k, v.trim()]));
+    const k = $('button.haupt'); k.disabled = true; k.textContent = 'Prüfe ...';
+    zugang = f;
+    try {
+      if (!await gh('')) throw new Error('Projekt nicht gefunden. Stimmen Name, Projekt und Schlüssel?');
+      const s = await lesen('stand.json');
+      if (!s) throw new Error('Noch keine Daten. Starte bei GitHub zuerst einmal den Lauf „Auktionshaus“.');
+      stand = s.inhalt; lager.schreiben('stand', stand); lager.schreiben('zugang', zugang);
+      tab = 'start'; laden();
+    } catch (x) {
+      zugang = null;
+      const h = $('.fehler'); h.textContent = x.message; h.hidden = false;
+      k.disabled = false; k.textContent = 'Einrichten'; h.scrollIntoView({ block: 'center' });
+    }
+  };
+}
+
+function zeichnen() {
+  if (!zugang) return anmeldung();
+  $('#leiste').hidden = false;
+  document.querySelectorAll('nav button').forEach((b) => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  seite.innerHTML = seiten[tab]();
+}
+
+// ------------------------------------------------ Mitteilungen
+function melden(t) { const m = $('#meldung'); if (m) m.textContent = t; }
+async function pushEinschalten() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) throw new Error('Dieses Gerät kann hier keine Mitteilungen. Öffne die App vom Home-Bildschirm.');
+  if (await Notification.requestPermission() !== 'granted') throw new Error('Mitteilungen sind nicht erlaubt. Das änderst du in den iPhone-Einstellungen unter Mitteilungen.');
+  const reg = await navigator.serviceWorker.ready;
+  const paar = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const pub = new Uint8Array(await crypto.subtle.exportKey('raw', paar.publicKey));
+  const { kty, crv, x, y, d } = await crypto.subtle.exportKey('jwk', paar.privateKey);
+  await (await reg.pushManager.getSubscription())?.unsubscribe();
+  const abo = (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pub })).toJSON();
+  einst.push = { abo: { endpoint: abo.endpoint, keys: abo.keys }, vapid: { jwk: { kty, crv, x, y, d }, oeffentlich: b64u(pub) } };
+  await einstSpeichern();
+}
+let speicherUhr;
+function baldSpeichern() {
+  melden('Speichere ...');
+  clearTimeout(speicherUhr);
+  speicherUhr = setTimeout(async () => { try { await einstSpeichern(); melden('Gespeichert.'); } catch (f) { melden('Nicht gespeichert: ' + f.message); } }, 1200);
+}
+
+$('#leiste').onclick = (ev) => { const b = ev.target.closest('[data-tab]'); if (b) { tab = b.dataset.tab; zeichnen(); scrollTo(0, 0); } };
+seite.addEventListener('change', (ev) => {
+  const t = ev.target;
+  if (!einst) return;
+  if (t.dataset.schalter) { einst[t.dataset.schalter] = t.checked; if (t.dataset.schalter === 'ruhe') zeichnen(); baldSpeichern(); }
+  if (t.dataset.zahl) { einst[t.dataset.zahl] = Number(t.value); baldSpeichern(); }
+});
+seite.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('button');
+  if (!b) return;
+  if ('neu' in b.dataset) laden();
+  if ('push' in b.dataset) {
+    b.disabled = true; melden('Richte ein ...');
+    try { await pushEinschalten(); zeichnen(); melden('Mitteilungen sind eingeschaltet. Schick dir am besten gleich eine Testmitteilung.'); } catch (f) { melden(f.message); b.disabled = false; }
+  }
+  if ('test' in b.dataset) {
+    b.disabled = true; einst.test = Date.now(); melden('Schicke ...');
+    try { await einstSpeichern(); melden('Unterwegs. Das dauert meist ein bis zwei Minuten.'); } catch (f) { melden(f.message); b.disabled = false; }
+  }
+  if ('abmelden' in b.dataset) {
+    if (b.dataset.abmelden !== 'ja') { b.dataset.abmelden = 'ja'; b.textContent = 'Wirklich löschen? Nochmal tippen'; return; }
+    for (const k of ['zugang', 'stand']) lager.schreiben(k, null);
+    zugang = stand = einst = einstSha = null; zeichnen();
+  }
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - geholt > 120000) laden(); });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+zeichnen(); laden();
+</script>
+</body>
+</html>
