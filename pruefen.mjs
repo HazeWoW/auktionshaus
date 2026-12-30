@@ -1,4 +1,4 @@
-// Auktionshaus 1.1.0: vergleicht die eigenen Auktionen mit Blizzards Daten.
+// Auktionshaus 1.1.1: vergleicht die eigenen Auktionen mit Blizzards Daten.
 // Läuft bei GitHub. Alle gespeicherten Daten sind mit dem Passwort verschlüsselt.
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
@@ -45,7 +45,7 @@ export function entschluesseln(paket, passwort) {
 
 // ------------------------------------------------------------ Auswertung
 export function leererStand() {
-  return { v: 1, blizzard: {}, lauf: 0, eingang: 0, chars: {}, auktionen: [], verlauf: [], items: {}, gemeldet: {}, wartend: [], realms: {}, test: 0, hinweis: '' };
+  return { v: 2, blizzard: {}, lauf: 0, eingang: 0, chars: {}, auktionen: [], verlauf: [], items: {}, gemeldet: {}, wartend: [], realms: {}, test: 0, hinweis: '' };
 }
 
 function eintragen(z, a, menge, art, zeit, sicher) {
@@ -59,10 +59,36 @@ function eintragen(z, a, menge, art, zeit, sicher) {
   return e;
 }
 
-// Auktion ist weg: abgelaufen, wenn die Restzeit bis dahin um war, sonst verkauft
-function verschwunden(z, a, zeit) {
+// Auktion ist ganz weg: abgelaufen, wenn die Restzeit bis dahin um war, sonst verkauft.
+// War sie bei Blizzard schon vorher unsichtbar, bleibt das Ergebnis offen.
+// ganz: zählt erst als verdient, wenn das Spiel es bestätigt (imSpiel)
+function verschwunden(z, a, zeit, imSpiel) {
   const um = a.e ? a.e <= zeit + 5 * MINUTE : a.tl === 'SHORT';
-  return eintragen(z, a, a.q, um ? 'abgelaufen' : 'verkauft', zeit, false);
+  const art = !um ? 'verkauft' : a.unsicht ? 'beendet' : 'abgelaufen';
+  const e = eintragen(z, a, a.q, art, zeit, imSpiel && art === 'verkauft');
+  e.ganz = 1;
+  e.auk = { ...a };
+  return e;
+}
+
+// Blizzard lässt angebrochene Stapelware teils aus den Daten weg, obwohl sie im
+// Spiel weiterläuft. Bei solchen Auktionen heißt "fehlt" also nicht "verkauft".
+function unzuverlaessig(z, a) {
+  return a.falsch || a.q < a.q0 || z.verlauf.some((v) => v.id === a.id && v.art === 'verkauft' && !v.ganz);
+}
+
+// Einträge aus älteren Versionen: komplett verschwundene kennzeichnen
+export function umstellen(z) {
+  if (z.v >= 2) return;
+  const laufend = new Set(z.auktionen.map((a) => a.id));
+  const letzte = new Map();
+  for (const v of z.verlauf) letzte.set(v.id, v);
+  for (const [id, v] of letzte) if (!laufend.has(id) && !v.ok) v.ganz = 1;
+  z.v = 2;
+}
+
+function zurueckholbar(z, jetzt) {
+  return z.verlauf.filter((v) => v.ganz && v.auk && !v.ok && (!v.auk.e || v.auk.e > jetzt));
 }
 
 export function eingangVerarbeiten(z, ein) {
@@ -89,13 +115,16 @@ export function eingangVerarbeiten(z, ein) {
           if (q < a.q) eintragen(z, a, a.q - q, 'verkauft', t, true);
           a.q = q;
           a.a = t;
+          delete a.fehlt;
           if (ende) a.e = ende * 1000;
         }
       } else {
         // Fehlalarm: galt als weg, steht im Spiel aber noch drin
-        const weg = z.verlauf.findLastIndex((v) => v.id === id && !v.ok && v.t < t);
-        if (weg >= 0) z.verlauf.splice(weg, 1);
-        z.auktionen.push({ id, item, n, q, q0: q, p, c: c.k, e: ende ? ende * 1000 : 0, a: t, w: ware, lvl, neu: true, ...(start ? { st: start * 1000 } : {}) });
+        const weg = z.verlauf.findLastIndex((v) => v.id === id && v.ganz && v.t < t);
+        const [alarm] = weg >= 0 ? z.verlauf.splice(weg, 1) : [];
+        const alt = alarm?.auk || {};
+        if (alarm && alarm.q > q) eintragen(z, { id, n, p, a: alt.a, st: alt.st || (start || 0) * 1000 }, alarm.q - q, 'verkauft', t, true);
+        z.auktionen.push({ ...alt, ...(alarm ? { falsch: 1, unsicht: 0, fehlt: 0 } : {}), id, item, n, q, q0: alt.q0 || alarm?.q || q, p, c: c.k, e: ende ? ende * 1000 : 0, a: t, w: ware, lvl, neu: true, ...(start ? { st: start * 1000 } : {}) });
       }
     }
 
@@ -111,7 +140,10 @@ export function eingangVerarbeiten(z, ein) {
         offen = Math.max(0, offen - v.q);
       }
       for (const v of bekannt.filter((x) => x.art !== 'verkauft')) {
-        if (v.q > offen) continue;
+        if (v.q > offen) {
+          if (v.art === 'beendet') v.q -= offen; // nur ein Teil davon wurde verkauft
+          continue;
+        }
         v.art = 'verkauft';
         v.ok = true;
         offen -= v.q;
@@ -137,16 +169,20 @@ export function eingangVerarbeiten(z, ein) {
     if (c.voll) {
       z.auktionen = z.auktionen.filter((a) => {
         if (a.c !== c.k || da.has(a.id) || a.a >= t) return true;
-        if (!abgebrochen.has(a.id)) verschwunden(z, a, t);
+        if (!abgebrochen.has(a.id)) verschwunden(z, a, t, true);
         return false;
       });
+      // Vermutete Verkäufe, die auch im Spiel vor Ablauf weg sind: bestätigt
+      for (const v of z.verlauf) {
+        if (v.ganz && !v.ok && v.art === 'verkauft' && v.auk?.c === c.k && t >= v.t && !da.has(v.id) && !abgebrochen.has(v.id) && v.auk.e > t) v.ok = true;
+      }
     }
   }
 
   // Abbrüche sind keine Verkäufe
   for (const [id, t] of abgebrochen) {
     z.auktionen = z.auktionen.filter((a) => a.id !== id || a.a > t);
-    z.verlauf = z.verlauf.filter((v) => v.id !== id || v.ok);
+    z.verlauf = z.verlauf.filter((v) => v.id !== id || (v.ok && !(v.ganz && v.t >= t)));
   }
   z.eingang = ein.z;
 }
@@ -159,6 +195,17 @@ function einzelKennung(e) {
 
 // liste: Blizzards Auktionen, S: deren Stand, passt: welche eigenen Auktionen dazugehören
 export function listeVerarbeiten(z, liste, S, passt, ware) {
+  // Als weg gemeldete Auktionen, die wieder auftauchen, laufen weiter
+  const zurueck = new Map(zurueckholbar(z, S).filter((v) => passt(v.auk) && S > v.auk.a).map((v) => [v.id, v]));
+  if (zurueck.size) {
+    for (const e of liste) {
+      const v = zurueck.get(e.id);
+      if (!v) continue;
+      zurueck.delete(e.id);
+      z.verlauf = z.verlauf.filter((x) => x !== v);
+      z.auktionen.push({ ...v.auk, falsch: 1 });
+    }
+  }
   const eigene = z.auktionen.filter(passt);
   if (!eigene.length) return [];
   const ids = new Set(z.auktionen.map((a) => a.id));
@@ -170,6 +217,8 @@ export function listeVerarbeiten(z, liste, S, passt, ware) {
     const e = gefunden.get(a.id);
     if (e) {
       a.w = ware ? 1 : 2;
+      delete a.fehlt;
+      delete a.unsicht;
       const preis = ware ? e.unit_price : e.buyout;
       if (preis) a.p = preis;
       a.kennung = ware ? String(e.item.id) : einzelKennung(e);
@@ -180,8 +229,14 @@ export function listeVerarbeiten(z, liste, S, passt, ware) {
         a.a = S;
       }
     } else if (a.w && S > a.a + PUFFER) {
-      neu.push(verschwunden(z, a, S));
-      a.weg = true;
+      const um = a.e ? a.e <= S + 5 * MINUTE : a.tl === 'SHORT';
+      if (unzuverlaessig(z, a)) a.unsicht = a.unsicht || S;
+      else if (!a.fehlt) a.fehlt = S;
+      // Ablauf sofort, Verkauf erst, wenn sie in zwei Listen hintereinander fehlt
+      if (um || (!a.unsicht && S > a.fehlt)) {
+        neu.push(verschwunden(z, a, a.unsicht ? S : a.fehlt));
+        a.weg = true;
+      }
     }
   }
   z.auktionen = z.auktionen.filter((a) => !a.weg);
@@ -224,6 +279,7 @@ export function unterbotenPruefen(z) {
 }
 
 export function aufraeumen(z, jetzt) {
+  for (const v of z.verlauf) if (v.auk && (v.ok || jetzt - v.t > 3 * 86400000)) delete v.auk;
   z.verlauf = z.verlauf.filter((v) => jetzt - v.t < VERLAUF_TAGE * 86400000).sort((a, b) => a.t - b.t).slice(-VERLAUF_MAX);
   const benutzt = new Set([...z.auktionen, ...z.verlauf].map((x) => x.n));
   for (const k of Object.keys(z.items)) if (!benutzt.has(k)) delete z.items[k];
@@ -244,7 +300,8 @@ export function istRuhe(e, jetzt) {
 export function mitteilungen(z, e, verkaeufe, unterboten) {
   const name = (n) => z.items[n]?.name || 'Item';
   const liste = [];
-  const v = verkaeufe.filter((x) => x.art === 'verkauft');
+  const v = verkaeufe.filter((x) => x.art === 'verkauft' && !x.ganz);
+  const w = verkaeufe.filter((x) => x.art === 'verkauft' && x.ganz);
   if (e.verkauft && v.length) {
     const summe = v.reduce((s, x) => s + x.q * x.p, 0) * (1 - GEBUEHR);
     const zeilen = new Map();
@@ -252,6 +309,11 @@ export function mitteilungen(z, e, verkaeufe, unterboten) {
     const text = [...zeilen].slice(0, 4).map(([n, q]) => `${q.toLocaleString('de-DE')}x ${name(n)}`);
     if (zeilen.size > 4) text.push(`und ${zeilen.size - 4} weitere`);
     liste.push({ titel: `Verkauft: ${gold(summe)}`, text: text.join('\n') });
+  }
+  if (e.verkauft && w.length) {
+    const text = w.slice(0, 4).map((x) => `${x.q.toLocaleString('de-DE')}x ${name(x.n)}`);
+    if (w.length > 4) text.push(`und ${w.length - 4} weitere`);
+    liste.push({ titel: 'Wahrscheinlich verkauft', text: text.join('\n') });
   }
   if (e.unterboten && unterboten.length) {
     const text = unterboten.slice(0, 4).map((g) => `${name(g.n)}: ${gold(g.u)} statt ${gold(g.p)}`);
@@ -364,6 +426,7 @@ export async function lauf(env, u, jetzt = Date.now(), log = console.log) {
     }
   }
   z.hinweis = '';
+  umstellen(z);
 
   let einst = { ...STANDARD };
   const e = await u.lesen('einstellungen.json');
@@ -389,7 +452,7 @@ export async function lauf(env, u, jetzt = Date.now(), log = console.log) {
   // Blizzards Listen: Stapelware je Region, Einzelstücke je Server
   const verkaeufe = [];
   const quellen = new Map();
-  for (const a of z.auktionen) {
+  for (const a of [...z.auktionen, ...zurueckholbar(z, jetzt).map((v) => v.auk)]) {
     const c = z.chars[a.c];
     if (a.w !== 2) quellen.set(`ware-${c.g}`, { region: c.g, pfad: '/data/wow/auctions/commodities', ware: true, passt: (x) => x.w !== 2 && z.chars[x.c].g === c.g });
     if (a.w !== 1 && c.r) {

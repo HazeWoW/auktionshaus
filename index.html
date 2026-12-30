@@ -70,7 +70,7 @@ svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 </nav>
 <script>
 'use strict';
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 const GEBUEHR = 0.05, RUNDEN = 310000;
 const STANDARD = { verkauft: true, unterboten: true, ruhe: false, von: 22, bis: 7 };
 const $ = (s, w = document) => w.querySelector(s);
@@ -131,7 +131,7 @@ function seit(a) {
 function schnitte() {
   const s = new Map();
   for (const v of stand?.verlauf || []) {
-    if (v.art !== 'verkauft' || !v.st || v.h) continue;
+    if (!zaehlt(v) || !v.st || v.h) continue;
     const e = s.get(v.n) || { n: v.n, q: 0, summe: 0, anzahl: 0 };
     e.q += v.q; e.summe += v.q * (v.t - v.st); e.anzahl++;
     s.set(v.n, e);
@@ -139,6 +139,9 @@ function schnitte() {
   for (const e of s.values()) e.ms = e.summe / e.q;
   return s;
 }
+// Komplett verschwundene Auktionen zählen erst, wenn das Spiel sie bestätigt hat
+const offen = (v) => v.art === 'verkauft' && v.ganz && !v.ok;
+const zaehlt = (v) => v.art === 'verkauft' && !offen(v);
 const netto = (v) => v.q * v.p * (1 - GEBUEHR);
 const item = (n) => (stand.items || {})[n] || { name: 'Item' };
 const SELTEN = ['#9d9d9d', '#e9e9ec', '#5fd35f', '#5aa2f0', '#c08af0', '#f0a55a'];
@@ -239,16 +242,17 @@ function auktionReihe(a, schnitt) {
   return `<div class="reihe">${bild(a.n)}<div class="mitte"><div class="name">${itemName(a.n)}</div>
     <div class="leise klein">${a.q0 > 1 ? `${zahl(a.q)} von ${zahl(a.q0)} übrig` : '1 Stück'}${rest(a) ? ', ' + rest(a) : ''}</div>
     ${zeiten ? `<div class="leise klein">${zeiten[0].toUpperCase() + zeiten.slice(1)}</div>` : ''}
+    ${a.unsicht ? '<div class="leise klein">Bei Blizzard nicht sichtbar</div>' : ''}
     ${unterboten(a) ? `<div class="marke">Unterboten: ab ${gold(a.u)}</div>` : ''}
     ${weg > 0 ? `<div class="balken"><i style="width:${Math.min(100, weg / a.q0 * 100)}%"></i></div>` : ''}</div>
     <div class="rechts"><div class="gold">${gold(a.p)}</div>${a.q > 1 ? '<div class="leise klein">pro Stück</div>' : ''}</div></div>`;
 }
-const ART = { verkauft: 'Verkauft', abgelaufen: 'Abgelaufen' };
+const ART = { verkauft: 'Verkauft', abgelaufen: 'Abgelaufen', beendet: 'Beendet, Ergebnis offen' };
 function verlaufReihe(v, mitTag) {
   const ja = v.art === 'verkauft';
   return `<div class="reihe">${bild(v.n)}<div class="mitte"><div class="name">${v.q > 1 ? zahl(v.q) + 'x ' : ''}${itemName(v.n)}</div>
-    <div class="leise klein">${ART[v.art] || ''}${nachDauer(v)}${v.ok ? '' : ' (vermutlich)'}, ${mitTag === true ? wann(v.t) : uhr(v.t) + ' Uhr'}</div></div>
-    <div class="rechts">${ja ? `<div class="gruen">+${gold(netto(v))}</div>${v.q > 1 ? `<div class="leise klein">je ${gold(v.p)}</div>` : ''}` : '<div class="leise">zurück</div>'}</div></div>`;
+    <div class="leise klein">${offen(v) ? 'Wahrscheinlich verkauft' : ART[v.art] || ''}${nachDauer(v)}${v.ok || offen(v) || v.art === 'beendet' ? '' : ' (vermutlich)'}, ${mitTag === true ? wann(v.t) : uhr(v.t) + ' Uhr'}</div></div>
+    <div class="rechts">${ja ? `<div class="${offen(v) ? 'leise' : 'gruen'}">+${gold(netto(v))}</div>${v.q > 1 ? `<div class="leise klein">je ${gold(v.p)}</div>` : ''}` : `<div class="leise">${v.art === 'beendet' ? 'offen' : 'zurück'}</div>`}</div></div>`;
 }
 const schnittReihe = (e) => `<div class="reihe">${bild(e.n)}<div class="mitte"><div class="name">${itemName(e.n)}</div>
     <div class="leise klein">${zahl(e.q)} Stück in ${e.anzahl === 1 ? '1 Verkauf' : zahl(e.anzahl) + ' Verkäufen'}</div></div><div class="rechts">${dauer(e.ms)}</div></div>`;
@@ -264,21 +268,22 @@ const liste = (l, f, leer) => l.length ? `<div class="liste">${l.map(f).join('')
 const seiten = {
   start() {
     const v = (stand?.verlauf || []).filter((x) => x.art === 'verkauft'), l = stand?.auktionen || [];
-    const seit = (t) => v.filter((x) => x.t >= t).reduce((s, x) => s + netto(x), 0);
+    const warten = v.filter(offen).reduce((s, x) => s + netto(x), 0);
+    const seit = (t) => v.filter((x) => zaehlt(x) && x.t >= t).reduce((s, x) => s + netto(x), 0);
     const wert = l.reduce((s, a) => s + netto(a), 0), u = l.filter(unterboten).length;
-    return kopf('Auktionshaus') + `<div class="karte"><div class="leise">Heute verdient</div><div class="gross">${gold(seit(tagStart(Date.now())))}</div></div>
+    return kopf('Auktionshaus') + `<div class="karte"><div class="leise">Heute verdient</div><div class="gross">${gold(seit(tagStart(Date.now())))}</div>${warten ? `<div class="leise klein">Noch nicht bestätigt: ${gold(warten)}</div>` : ''}</div>
       <div class="zwei"><div class="karte"><div class="leise klein">Diese Woche</div><div class="wert">${gold(seit(wochenStart()))}</div></div>
       <div class="karte"><div class="leise klein">Laufende Auktionen</div><div class="wert">${gold(wert)}</div></div></div>
       <h2>${l.length} ${l.length === 1 ? 'Auktion läuft' : 'Auktionen laufen'}${u ? `, <span style="color:var(--orange)">${u} unterboten</span>` : ''}</h2>
       <h2>Zuletzt verkauft</h2>` + liste([...v].sort((a, b) => b.t - a.t).slice(0, 5), (v) => verlaufReihe(v, true), 'Noch nichts verkauft.')
-      + '<p class="leise klein">Gold immer nach 5 % Gebühr. „Vermutlich“ heißt: Die Auktion ist bei Blizzard weg. Sicher ist es, sobald du wieder im Auktionshaus warst.</p>';
+      + '<p class="leise klein">Gold immer nach 5 % Gebühr. „Wahrscheinlich verkauft“ heißt: Die Auktion ist bei Blizzard weg. Das Gold zählt, sobald dein Spiel es bestätigt hat: Auktionshaus öffnen, /reload, PC-Programm hochladen lassen.</p>';
   },
   auktionen() {
     const l = [...(stand?.auktionen || [])].sort((a, b) => (unterboten(b) ? 1 : 0) - (unterboten(a) ? 1 : 0) || netto(b) - netto(a));
     const sn = schnitte();
     const t = Math.max(0, ...Object.values(stand?.chars || {}).map((c) => c.t));
     return kopf('Auktionen') + liste(l, (a) => auktionReihe(a, sn.get(a.n)), 'Keine laufenden Auktionen bekannt.')
-      + (t ? `<p class="leise klein">Aus dem Spiel gelesen: ${wann(t)}. Neue Auktionen kommen über das PC-Programm.</p>` : '<p class="leise klein">Öffne im Spiel das Auktionshaus, logg aus und starte das PC-Programm.</p>');
+      + (t ? `<p class="leise klein">Aus dem Spiel gelesen: ${wann(t)}. Neue Auktionen kommen über das PC-Programm.${l.some((a) => a.unsicht) ? ' „Bei Blizzard nicht sichtbar“ heißt: Weitere Verkäufe daraus sieht die App erst, wenn du wieder im Auktionshaus warst und hochgeladen hast.' : ''}</p>` : '<p class="leise klein">Öffne im Spiel das Auktionshaus, logg aus und starte das PC-Programm.</p>');
   },
   verlauf() {
     const l = [...(stand?.verlauf || [])].sort((a, b) => b.t - a.t);
@@ -286,7 +291,7 @@ const seiten = {
     const tage = new Map();
     for (const v of l) { const t = tagStart(v.t); tage.set(t, [...(tage.get(t) || []), v]); }
     return kopf('Verlauf') + schnittTeil() + [...tage].map(([t, vs]) => {
-      const s = vs.filter((v) => v.art === 'verkauft').reduce((x, v) => x + netto(v), 0);
+      const s = vs.filter(zaehlt).reduce((x, v) => x + netto(v), 0);
       return `<h2>${tagName(t)}${s ? ` <span class="gold">${gold(s)}</span>` : ''}</h2>` + liste(vs, verlaufReihe, '');
     }).join('');
   },
