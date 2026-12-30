@@ -1,4 +1,4 @@
-// Auktionshaus 1.0.0: vergleicht die eigenen Auktionen mit Blizzards Daten.
+// Auktionshaus 1.0.1: vergleicht die eigenen Auktionen mit Blizzards Daten.
 // Läuft bei GitHub. Alle gespeicherten Daten sind mit dem Passwort verschlüsselt.
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
@@ -91,19 +91,37 @@ export function eingangVerarbeiten(z, ein) {
       }
     }
 
-    // Im Spiel als verkauft angezeigt: bestätigen oder nachtragen
-    for (const [id, item, q, status, p, , ware, lvl, n] of c.l) {
-      if (status !== 1) continue;
-      const a = z.auktionen.find((x) => x.id === id);
+    // Im Spiel als verkauft angezeigt: bestätigen oder nachtragen.
+    // Eine Auktion kann mehrmals vorkommen, einmal je Käufer.
+    const verkauft = new Map();
+    for (const e of c.l) if (e[3] === 1) verkauft.set(e[0], [...(verkauft.get(e[0]) || []), e]);
+    for (const [id, teile] of verkauft) {
+      let offen = teile.reduce((s, e) => s + e[2], 0);
       const bekannt = z.verlauf.filter((v) => v.id === id);
-      let summe = 0;
-      for (const v of bekannt) {
-        if (v.art !== 'verkauft') v.art = 'verkauft';
-        v.ok = true;
-        summe += v.q;
+      for (const v of bekannt.filter((x) => x.art === 'verkauft')) {
+        if (v.q <= offen) v.ok = true;
+        offen = Math.max(0, offen - v.q);
       }
-      if (q > summe) eintragen(z, a && !da.has(id) ? a : { id, item, n, p, w: ware, lvl }, q - summe, 'verkauft', t, true);
-      if (a && !da.has(id)) z.auktionen = z.auktionen.filter((x) => x !== a);
+      for (const v of bekannt.filter((x) => x.art !== 'verkauft')) {
+        if (v.q > offen) continue;
+        v.art = 'verkauft';
+        v.ok = true;
+        offen -= v.q;
+      }
+      const a = z.auktionen.find((x) => x.id === id);
+      let nachgetragen = 0;
+      for (const [, item, q, , p, , ware, lvl, n] of [...teile].reverse()) {
+        const menge = Math.min(q, offen);
+        if (menge <= 0) break;
+        eintragen(z, a || { id, item, n, p, w: ware, lvl }, menge, 'verkauft', t, true);
+        offen -= menge;
+        nachgetragen += menge;
+      }
+      // Bleibt ein Rest, entscheidet der nächste Schritt, was damit passiert ist
+      if (a && !da.has(id)) {
+        a.q -= nachgetragen;
+        if (a.q <= 0) z.auktionen = z.auktionen.filter((x) => x !== a);
+      }
     }
 
     // Nicht mehr in der vollständigen Liste: weg
