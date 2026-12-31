@@ -83,7 +83,7 @@ svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 </nav>
 <script>
 'use strict';
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const GEBUEHR = 0.05, RUNDEN = 310000;
 const STANDARD = { verkauft: true, unterboten: true, ruhe: false, von: 22, bis: 7 };
 const $ = (s, w = document) => w.querySelector(s);
@@ -156,10 +156,16 @@ function schnitte() {
 }
 // Komplett verschwundene Auktionen zählen erst, wenn das Spiel sie bestätigt hat
 const offen = (v) => v.art === 'verkauft' && v.ganz && !v.ok;
-const mark = (v) => (v.u && marken[v.u]?.w) || '';
+// verkauft, nicht oder unklar. Bis 1.2.0 hießen sie stimmt, falsch und komisch.
+function mark(v) {
+  const w = v.u && marken[v.u]?.w;
+  if (w === 'stimmt') return v.art === 'abgelaufen' ? 'nicht' : 'verkauft';
+  if (w === 'falsch') return v.art === 'abgelaufen' ? 'unklar' : 'nicht';
+  return w === 'komisch' ? 'unklar' : w || '';
+}
 // Die eigene Markierung geht vor. Dieselbe Regel steht in pruefen.mjs (zaehlt).
-const zaehlt = (v) => mark(v) ? mark(v) === 'stimmt' && v.art !== 'abgelaufen' : v.art === 'verkauft' && !offen(v);
-const zuPruefen = (v) => mark(v) === 'komisch' || (!mark(v) && (offen(v) || v.art === 'beendet'));
+const zaehlt = (v) => mark(v) ? mark(v) === 'verkauft' : v.art === 'verkauft' && !offen(v);
+const zuPruefen = (v) => mark(v) === 'unklar' || (!mark(v) && (offen(v) || v.art === 'beendet'));
 const netto = (v) => v.q * v.p * (1 - GEBUEHR);
 const item = (n) => (stand.items || {})[n] || { name: 'Item' };
 const SELTEN = ['#9d9d9d', '#e9e9ec', '#5fd35f', '#5aa2f0', '#c08af0', '#f0a55a'];
@@ -306,20 +312,21 @@ function auktionReihe(a, schnitt) {
     <div class="rechts"><div class="gold">${gold(a.p)}</div>${a.q > 1 ? '<div class="leise klein">pro Stück</div>' : ''}</div></div>`;
 }
 const ART = { verkauft: 'Verkauft', abgelaufen: 'Abgelaufen', beendet: 'Beendet, Ergebnis offen' };
-const MARKE = { stimmt: '<span class="gruen">Stimmt</span>', falsch: '<span class="rot">Falsch</span>', komisch: '<span style="color:var(--orange)">Komisch ?</span>' };
 let gewaehlt = 0;
 // Verlauf zum Antippen: öffnet die Knöpfe zum Markieren
 function eintrag(v, i, l, mitTag) {
   if (!v.u) return verlaufReihe(v, mitTag);
-  const auf = gewaehlt === v.u, m = mark(v), offenEnde = v.art === 'beendet';
+  const auf = gewaehlt === v.u, m = mark(v);
   const k = (w, t) => `<button data-marke="${w}" data-u="${v.u}" aria-pressed="${m === w}">${t}</button>`;
   return `<div>${verlaufReihe(v, mitTag).replace('<div class="reihe', `<div data-eintrag="${v.u}" role="button" tabindex="0" aria-expanded="${auf}" class="reihe`)}
-    ${auf ? `<div class="wahl">${k('stimmt', offenEnde ? 'Verkauft' : 'Stimmt')}${k('falsch', offenEnde ? 'Nicht verkauft' : 'Falsch')}${k('komisch', 'Komisch')}${m ? `<button class="weit" data-marke="" data-u="${v.u}">Markierung entfernen</button>` : ''}</div>` : ''}</div>`;
+    ${auf ? `<div class="wahl">${k('verkauft', 'Verkauft')}${k('nicht', 'Nicht verkauft')}${k('unklar', 'Unklar')}${m ? `<button class="weit" data-marke="" data-u="${v.u}">Markierung entfernen</button>` : ''}</div>` : ''}</div>`;
 }
 function verlaufReihe(v, mitTag) {
-  const m = mark(v), ja = v.art === 'verkauft' || (m === 'stimmt' && v.art !== 'abgelaufen');
-  return `<div class="reihe ${m}">${bild(v.n)}<div class="mitte"><div class="name">${v.q > 1 ? zahl(v.q) + 'x ' : ''}${itemName(v.n)}</div>
-    <div class="leise klein">${offen(v) ? 'Wahrscheinlich verkauft' : v.art === 'beendet' && m === 'stimmt' ? 'Verkauft, von dir markiert' : v.art === 'beendet' && m === 'falsch' ? 'Nicht verkauft, von dir markiert' : ART[v.art] || ''}${nachDauer(v)}${v.ok || offen(v) || v.art === 'beendet' ? '' : ' (vermutlich)'}${m && !(v.art === 'beendet' && m !== 'komisch') ? ', ' + MARKE[m] : ''}, ${mitTag === true ? wann(v.t) : uhr(v.t) + ' Uhr'}</div></div>
+  const m = mark(v), ja = v.art === 'verkauft' || m === 'verkauft';
+  const status = m === 'verkauft' ? `Verkauft${nachDauer(v)}, von dir bestätigt` : m === 'nicht' ? 'Nicht verkauft, von dir markiert'
+    : (offen(v) ? 'Wahrscheinlich verkauft' : ART[v.art] || '') + nachDauer(v) + (v.ok || offen(v) || v.art === 'beendet' ? '' : ' (vermutlich)') + (m ? ', <span style="color:var(--orange)">Unklar</span>' : '');
+  return `<div class="reihe ${m === 'nicht' && ja ? 'falsch' : ''}">${bild(v.n)}<div class="mitte"><div class="name">${v.q > 1 ? zahl(v.q) + 'x ' : ''}${itemName(v.n)}</div>
+    <div class="leise klein">${status}, ${mitTag === true ? wann(v.t) : uhr(v.t) + ' Uhr'}</div></div>
     <div class="rechts">${ja ? `<div class="betrag ${zaehlt(v) ? 'gruen' : 'leise'}">+${gold(netto(v))}</div>${v.q > 1 ? `<div class="leise klein">je ${gold(v.p)}</div>` : ''}` : `<div class="leise">${v.art === 'beendet' ? 'offen' : 'zurück'}</div>`}</div></div>`;
 }
 const schnittReihe = (e) => `<div class="reihe">${bild(e.n)}<div class="mitte"><div class="name">${itemName(e.n)}</div>

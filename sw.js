@@ -1,5 +1,5 @@
-// Auktionshaus 1.2.0: Mitteilungen und Start ohne Netz
-const LAGER = 'auktionshaus-1.2.0';
+// Auktionshaus 1.2.1: Mitteilungen und Start ohne Netz
+const LAGER = 'auktionshaus-1.2.1';
 const DATEIEN = ['./', 'index.html', 'manifest.json', 'icon-180.png', 'icon-512.png'];
 self.addEventListener('install', (e) => { self.skipWaiting(); e.waitUntil(caches.open(LAGER).then((c) => c.addAll(DATEIEN))); });
 self.addEventListener('activate', (e) => e.waitUntil((async () => {

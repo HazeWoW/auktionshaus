@@ -1,4 +1,4 @@
-// Auktionshaus 1.2.0: vergleicht die eigenen Auktionen mit Blizzards Daten.
+// Auktionshaus 1.2.1: vergleicht die eigenen Auktionen mit Blizzards Daten.
 // Läuft bei GitHub. Alle gespeicherten Daten sind mit dem Passwort verschlüsselt.
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
@@ -90,10 +90,17 @@ export function umstellen(z) {
   z.v = 2;
 }
 
+// verkauft, nicht oder unklar. Bis 1.2.0 hießen sie stimmt, falsch und komisch.
+function marke(v, w) {
+  if (w === 'stimmt') return v.art === 'abgelaufen' ? 'nicht' : 'verkauft';
+  if (w === 'falsch') return v.art === 'abgelaufen' ? 'unklar' : 'nicht';
+  return w === 'komisch' ? 'unklar' : w || '';
+}
 // Zählt der Eintrag als verdient? Die eigene Markierung geht vor.
 // Dieselbe Regel steht in index.html (zaehlt).
 export function zaehlt(v, mark) {
-  if (mark) return mark === 'stimmt' && v.art !== 'abgelaufen';
+  const m = marke(v, mark);
+  if (m) return m === 'verkauft';
   return v.art === 'verkauft' && (v.ok || !v.ganz);
 }
 const TAG = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Berlin' }); // 2026-12-31
