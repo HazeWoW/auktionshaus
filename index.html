@@ -29,6 +29,7 @@ h2{font-size:16px;margin:22px 0 8px;font-weight:600}
 .liste{background:var(--karte);border-radius:14px;overflow:hidden}
 .reihe{display:flex;gap:12px;padding:12px 14px;align-items:center;border-top:1px solid var(--linie)}
 .reihe:first-child{border-top:0}
+.liste>div+div>.reihe{border-top:1px solid var(--linie)}
 .reihe img,.reihe .ohne{width:40px;height:40px;border-radius:8px;flex:none;background:var(--karte2);border:1px solid var(--linie)}
 .mitte{flex:1;min-width:0}.name{font-weight:600;overflow-wrap:anywhere}
 .rechts{text-align:right;flex:none;font-variant-numeric:tabular-nums}
@@ -57,6 +58,18 @@ nav button{flex:1;background:none;border:0;border-radius:0;color:var(--leise);fo
 nav button[aria-current=page]{color:var(--gold)}
 svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .leer{padding:26px 18px;text-align:center;color:var(--leise)}
+[data-eintrag]{cursor:pointer}[data-eintrag]:focus-visible,.saeule:focus-visible{outline:2px solid var(--gold);outline-offset:-2px}
+.reihe.falsch .name,.reihe.falsch .betrag{text-decoration:line-through;opacity:.6}
+.wahl{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:0 14px 14px}.wahl button{padding:8px 4px;font-size:15px}.wahl button[aria-pressed=true]{border-color:var(--gold);color:var(--gold)}.wahl .weit{grid-column:1/-1}
+.segment{display:flex;background:var(--karte);border-radius:11px;padding:3px;margin-bottom:12px}.segment button{flex:1;background:none;border:0;border-radius:9px;color:var(--leise);padding:8px 4px;min-height:40px}.segment button[aria-pressed=true]{background:var(--karte2);color:var(--text);font-weight:600}
+.blaettern{display:flex;align-items:center;justify-content:space-between;gap:10px;font-weight:600;text-align:center}
+.plot{position:relative;display:flex;height:170px;margin:26px 0 0;border-bottom:1px solid var(--linie)}
+.plot::before{content:"";position:absolute;left:0;right:0;top:0;border-top:1px dashed var(--linie)}
+.oben{position:absolute;right:0;top:-20px;font-size:12px;color:var(--leise)}
+.saeule{flex:1;min-width:0;height:100%;min-height:0;padding:0 1px;background:none;border:0;border-radius:0;display:flex;align-items:flex-end;justify-content:center;position:relative}
+.saeule i{display:block;width:100%;max-width:24px;background:var(--gold);border-radius:4px 4px 0 0}.plot.gewaehlt .saeule i{opacity:.4}.plot.gewaehlt .saeule[aria-pressed=true] i{opacity:1}
+.achse{display:flex;font-size:12px;color:var(--leise);margin-top:5px}.achse span{flex:1;min-width:0;text-align:center;white-space:nowrap}
+.zeile{display:flex;justify-content:space-between;gap:12px;padding:11px 14px;border-top:1px solid var(--linie);font-variant-numeric:tabular-nums}.zeile:first-child{border-top:0}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -70,7 +83,7 @@ svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 </nav>
 <script>
 'use strict';
-const VERSION = '1.1.1';
+const VERSION = '1.2.0';
 const GEBUEHR = 0.05, RUNDEN = 310000;
 const STANDARD = { verkauft: true, unterboten: true, ruhe: false, von: 22, bis: 7 };
 const $ = (s, w = document) => w.querySelector(s);
@@ -84,6 +97,8 @@ const lager = {
 let zugang = lager.lesen('zugang');
 let stand = lager.lesen('stand');
 let einst = null, einstSha = null;
+let marken = lager.lesen('marken') || {}, markenSha = null; // Eintragsnummer -> { w }
+let neueMarken = lager.lesen('neueMarken') || {};            // noch nicht bei GitHub gespeichert
 let tab = 'start', laedt = false, fehler = '', geholt = 0;
 
 // ------------------------------------------------ Hilfen
@@ -131,7 +146,7 @@ function seit(a) {
 function schnitte() {
   const s = new Map();
   for (const v of stand?.verlauf || []) {
-    if (!zaehlt(v) || !v.st || v.h) continue;
+    if (v.art !== 'verkauft' || !zaehlt(v) || !v.st || v.h) continue;
     const e = s.get(v.n) || { n: v.n, q: 0, summe: 0, anzahl: 0 };
     e.q += v.q; e.summe += v.q * (v.t - v.st); e.anzahl++;
     s.set(v.n, e);
@@ -141,7 +156,10 @@ function schnitte() {
 }
 // Komplett verschwundene Auktionen zählen erst, wenn das Spiel sie bestätigt hat
 const offen = (v) => v.art === 'verkauft' && v.ganz && !v.ok;
-const zaehlt = (v) => v.art === 'verkauft' && !offen(v);
+const mark = (v) => (v.u && marken[v.u]?.w) || '';
+// Die eigene Markierung geht vor. Dieselbe Regel steht in pruefen.mjs (zaehlt).
+const zaehlt = (v) => mark(v) ? mark(v) === 'stimmt' && v.art !== 'abgelaufen' : v.art === 'verkauft' && !offen(v);
+const zuPruefen = (v) => mark(v) === 'komisch' || (!mark(v) && (offen(v) || v.art === 'beendet'));
 const netto = (v) => v.q * v.p * (1 - GEBUEHR);
 const item = (n) => (stand.items || {})[n] || { name: 'Item' };
 const SELTEN = ['#9d9d9d', '#e9e9ec', '#5fd35f', '#5aa2f0', '#c08af0', '#f0a55a'];
@@ -213,11 +231,51 @@ async function einstSpeichern() {
     }
   }
 }
+// Markierungen: Änderungen bleiben auf dem Gerät, bis sie gespeichert sind
+function markenMischen(m) {
+  marken = { ...m };
+  for (const [u, x] of Object.entries(neueMarken)) { if (x) marken[u] = x; else delete marken[u]; }
+  lager.schreiben('marken', marken);
+}
+let markenLaeuft = false;
+async function markenSpeichern() {
+  if (markenLaeuft || !Object.keys(neueMarken).length) return;
+  markenLaeuft = true;
+  const dabei = { ...neueMarken };
+  try {
+    const da = await lesen('markierungen.json');
+    markenSha = da?.sha || null;
+    markenMischen(da?.inhalt.m || {});
+    // Markierungen zu längst gelöschten Einträgen wegwerfen
+    const gibt = new Set((stand?.verlauf || []).map((v) => String(v.u)));
+    const kleinste = Math.min(...[...gibt].map(Number));
+    const m = Object.fromEntries(Object.entries(marken).filter(([u]) => gibt.has(u) || Number(u) >= kleinste));
+    const r = await gh('/contents/markierungen.json', { method: 'PUT', body: JSON.stringify({ message: 'Markierungen', branch: 'daten', content: b64(new TextEncoder().encode(JSON.stringify(await verschluesseln({ v: 1, m })))), ...(markenSha ? { sha: markenSha } : {}) }) });
+    if (!r) throw new Error('Bei GitHub fehlt der Zweig „daten“.');
+    for (const [u, x] of Object.entries(dabei)) if (neueMarken[u] === x) delete neueMarken[u];
+    lager.schreiben('neueMarken', neueMarken);
+    markenFehler = '';
+  } catch (f) { markenFehler = f.message; }
+  markenLaeuft = false;
+  if (tab === 'verlauf') zeichnen();
+  if (Object.keys(neueMarken).length) markenBald(markenFehler ? 20000 : 500);
+}
+let markenUhr, markenFehler = '';
+function markenBald(ms = 1500) { clearTimeout(markenUhr); markenUhr = setTimeout(markenSpeichern, ms); }
+function markieren(u, w) {
+  neueMarken[u] = w ? { w } : null;
+  lager.schreiben('neueMarken', neueMarken);
+  markenMischen(marken);
+  markenBald();
+}
+
 async function laden() {
   if (laedt || !zugang) return;
   laedt = true; zeichnen();
   try {
-    const [s, e] = await Promise.all([lesen('stand.json'), einst ? null : lesen('einstellungen.json')]);
+    const [s, e, mk] = await Promise.all([lesen('stand.json'), einst ? null : lesen('einstellungen.json'), lesen('markierungen.json')]);
+    markenMischen(mk?.inhalt.m || {});
+    if (Object.keys(neueMarken).length) markenBald();
     if (s) { stand = s.inhalt; lager.schreiben('stand', stand); }
     if (!einst) { einst = { ...STANDARD, ...(e ? e.inhalt : {}) }; einstSha = e ? e.sha : null; }
     fehler = s ? '' : 'Noch keine Daten. Starte bei GitHub einmal den Lauf „Auktionshaus“.';
@@ -248,11 +306,21 @@ function auktionReihe(a, schnitt) {
     <div class="rechts"><div class="gold">${gold(a.p)}</div>${a.q > 1 ? '<div class="leise klein">pro Stück</div>' : ''}</div></div>`;
 }
 const ART = { verkauft: 'Verkauft', abgelaufen: 'Abgelaufen', beendet: 'Beendet, Ergebnis offen' };
+const MARKE = { stimmt: '<span class="gruen">Stimmt</span>', falsch: '<span class="rot">Falsch</span>', komisch: '<span style="color:var(--orange)">Komisch ?</span>' };
+let gewaehlt = 0;
+// Verlauf zum Antippen: öffnet die Knöpfe zum Markieren
+function eintrag(v, i, l, mitTag) {
+  if (!v.u) return verlaufReihe(v, mitTag);
+  const auf = gewaehlt === v.u, m = mark(v), offenEnde = v.art === 'beendet';
+  const k = (w, t) => `<button data-marke="${w}" data-u="${v.u}" aria-pressed="${m === w}">${t}</button>`;
+  return `<div>${verlaufReihe(v, mitTag).replace('<div class="reihe', `<div data-eintrag="${v.u}" role="button" tabindex="0" aria-expanded="${auf}" class="reihe`)}
+    ${auf ? `<div class="wahl">${k('stimmt', offenEnde ? 'Verkauft' : 'Stimmt')}${k('falsch', offenEnde ? 'Nicht verkauft' : 'Falsch')}${k('komisch', 'Komisch')}${m ? `<button class="weit" data-marke="" data-u="${v.u}">Markierung entfernen</button>` : ''}</div>` : ''}</div>`;
+}
 function verlaufReihe(v, mitTag) {
-  const ja = v.art === 'verkauft';
-  return `<div class="reihe">${bild(v.n)}<div class="mitte"><div class="name">${v.q > 1 ? zahl(v.q) + 'x ' : ''}${itemName(v.n)}</div>
-    <div class="leise klein">${offen(v) ? 'Wahrscheinlich verkauft' : ART[v.art] || ''}${nachDauer(v)}${v.ok || offen(v) || v.art === 'beendet' ? '' : ' (vermutlich)'}, ${mitTag === true ? wann(v.t) : uhr(v.t) + ' Uhr'}</div></div>
-    <div class="rechts">${ja ? `<div class="${offen(v) ? 'leise' : 'gruen'}">+${gold(netto(v))}</div>${v.q > 1 ? `<div class="leise klein">je ${gold(v.p)}</div>` : ''}` : `<div class="leise">${v.art === 'beendet' ? 'offen' : 'zurück'}</div>`}</div></div>`;
+  const m = mark(v), ja = v.art === 'verkauft' || (m === 'stimmt' && v.art !== 'abgelaufen');
+  return `<div class="reihe ${m}">${bild(v.n)}<div class="mitte"><div class="name">${v.q > 1 ? zahl(v.q) + 'x ' : ''}${itemName(v.n)}</div>
+    <div class="leise klein">${offen(v) ? 'Wahrscheinlich verkauft' : v.art === 'beendet' && m === 'stimmt' ? 'Verkauft, von dir markiert' : v.art === 'beendet' && m === 'falsch' ? 'Nicht verkauft, von dir markiert' : ART[v.art] || ''}${nachDauer(v)}${v.ok || offen(v) || v.art === 'beendet' ? '' : ' (vermutlich)'}${m && !(v.art === 'beendet' && m !== 'komisch') ? ', ' + MARKE[m] : ''}, ${mitTag === true ? wann(v.t) : uhr(v.t) + ' Uhr'}</div></div>
+    <div class="rechts">${ja ? `<div class="betrag ${zaehlt(v) ? 'gruen' : 'leise'}">+${gold(netto(v))}</div>${v.q > 1 ? `<div class="leise klein">je ${gold(v.p)}</div>` : ''}` : `<div class="leise">${v.art === 'beendet' ? 'offen' : 'zurück'}</div>`}</div></div>`;
 }
 const schnittReihe = (e) => `<div class="reihe">${bild(e.n)}<div class="mitte"><div class="name">${itemName(e.n)}</div>
     <div class="leise klein">${zahl(e.q)} Stück in ${e.anzahl === 1 ? '1 Verkauf' : zahl(e.anzahl) + ' Verkäufen'}</div></div><div class="rechts">${dauer(e.ms)}</div></div>`;
@@ -265,11 +333,81 @@ function schnittTeil() {
 }
 const liste = (l, f, leer) => l.length ? `<div class="liste">${l.map(f).join('')}</div>` : `<div class="karte leer">${leer}</div>`;
 
+// ------------------------------------------------ Zeitstrahl
+let ansicht = 'liste', nurPruefen = false;
+const zr = { art: 'woche', zurueck: 0, wahl: null };
+const segment = (name, jetzt, l) => `<div class="segment">${l.map(([w, t]) => `<button data-${name}="${w}" aria-pressed="${w === jetzt}">${t}</button>`).join('')}</div>`;
+const datum = (t, o) => new Date(t).toLocaleDateString('de-DE', o);
+function tagesSummen() {
+  const s = new Map();
+  const dazu = (t, g) => s.set(t, (s.get(t) || 0) + g);
+  for (const [tag, g] of Object.entries(stand?.archiv || {})) { const [j, m, d] = tag.split('-').map(Number); dazu(new Date(j, m - 1, d).getTime(), g); }
+  for (const v of stand?.verlauf || []) if (zaehlt(v)) dazu(tagStart(v.t), netto(v));
+  return s;
+}
+// Anfang und Säulen eines Zeitraums; n = 0 ist jetzt, 1 der davor
+function zeitraum(art, n) {
+  const h = new Date(tagStart(Date.now())), j = h.getFullYear(), m = h.getMonth();
+  const tage = (von, anzahl) => [...Array(anzahl + 1).keys()].map((i) => new Date(von.getFullYear(), von.getMonth(), von.getDate() + i).getTime());
+  let grenzen, titel;
+  if (art === 'woche') {
+    const w = new Date(wochenStart()); w.setDate(w.getDate() - 7 * n);
+    grenzen = tage(w, 7);
+    titel = n === 0 ? 'Diese Woche' : n === 1 ? 'Letzte Woche' : `${datum(grenzen[0], { day: 'numeric', month: 'numeric' })} bis ${datum(grenzen[6], { day: 'numeric', month: 'numeric', year: 'numeric' })}`;
+  } else if (art === 'monat') {
+    const a = new Date(j, m - n, 1);
+    grenzen = tage(a, new Date(a.getFullYear(), a.getMonth() + 1, 0).getDate());
+    titel = datum(a, { month: 'long', year: 'numeric' });
+  } else {
+    grenzen = [...Array(13).keys()].map((i) => new Date(j - n, i, 1).getTime());
+    titel = String(j - n);
+  }
+  return { grenzen, titel, von: grenzen[0], bis: grenzen[grenzen.length - 1] };
+}
+function rund(k) { // glatte obere Grenze der Achse
+  const g = Math.max(k / 10000, 1), p = 10 ** Math.floor(Math.log10(g));
+  return [1, 2, 2.5, 5, 10].map((f) => f * p).find((x) => x >= g) * 10000;
+}
+function zeitstrahl() {
+  const s = tagesSummen(), z = zeitraum(zr.art, zr.zurueck), jahr = zr.art === 'jahr';
+  const summe = (von, bis) => { let g = 0; for (const [t, x] of s) if (t >= von && t < bis) g += x; return g; };
+  const werte = z.grenzen.slice(0, -1).map((t, i) => summe(t, z.grenzen[i + 1]));
+  const gesamt = werte.reduce((a, b) => a + b, 0), top = rund(Math.max(...werte));
+  const morgen = new Date(tagStart(Date.now())); morgen.setDate(morgen.getDate() + 1);
+  const erster = s.size ? Math.min(...s.keys()) : tagStart(Date.now());
+  const ende = Math.min(z.bis, morgen.getTime()), start = Math.max(z.von, erster);
+  const tageZahl = Math.max(1, Math.round((ende - start) / 86400000));
+  // Läuft der Zeitraum noch, wird mit derselben Zahl Tage davor verglichen
+  const v = zeitraum(zr.art, zr.zurueck + 1), laeuft = z.bis > ende;
+  const vorBis = laeuft ? Math.min(v.bis, new Date(v.von).setDate(new Date(v.von).getDate() + Math.round((ende - z.von) / 86400000))) : v.bis;
+  const vor = summe(v.von, vorBis), proz = vor > 0 ? Math.round((gesamt - vor) / vor * 100) : 0;
+  const name = (i) => jahr ? datum(z.grenzen[i], { month: 'long' }) : datum(z.grenzen[i], { weekday: 'long', day: 'numeric', month: 'long' });
+  const achse = (i) => zr.art === 'woche' ? datum(z.grenzen[i], { weekday: 'short' }) : jahr ? datum(z.grenzen[i], { month: 'narrow' }) : i % 7 === 0 ? i + 1 : '';
+  const w = zr.wahl;
+  let unten;
+  if (w !== null && !jahr) {
+    const da = (stand?.verlauf || []).filter((x) => x.t >= z.grenzen[w] && x.t < z.grenzen[w + 1]).sort((a, b) => b.t - a.t);
+    const alt = werte[w] - da.filter(zaehlt).reduce((a, x) => a + netto(x), 0);
+    unten = `<h2>${name(w)} <span class="gold">${gold(werte[w])}</span></h2>` + (da.length || !werte[w] ? liste(da, eintrag, 'An dem Tag gab es keine Verkäufe.') : '')
+      + (alt > 1 ? `<p class="leise klein">${da.length ? gold(alt) + ' davon stammen' : 'Das Gold stammt'} aus älteren Verkäufen. Von denen ist nur noch die Tagessumme gespeichert.</p>` : '');
+  } else {
+    const l = werte.map((g, i) => [i, g]).filter(([i, g]) => g > 0 && (w === null || i === w)).reverse();
+    unten = `<h2>${w !== null ? name(w) : jahr ? 'Monate' : 'Tage'} mit Verkäufen</h2>` + (l.length ? `<div class="liste">${l.map(([i, g]) => `<div class="zeile"><span>${name(i)}</span><span class="gold">${gold(g)}</span></div>`).join('')}</div>` : '<div class="karte leer">In diesem Zeitraum gibt es noch keine Verkäufe.</div>');
+  }
+  return segment('zeit', zr.art, [['woche', 'Woche'], ['monat', 'Monat'], ['jahr', 'Jahr']]) + `<div class="karte">
+    <div class="blaettern"><button class="rund" data-blatt="1" aria-label="Zurück" ${z.von <= erster ? 'disabled' : ''}>‹</button><span>${z.titel}</span><button class="rund" data-blatt="-1" aria-label="Weiter" ${zr.zurueck ? '' : 'disabled'}>›</button></div>
+    <div class="gross" style="margin-top:8px">${gold(gesamt)}</div>
+    <div class="leise klein">Im Schnitt ${gold(gesamt / tageZahl)} pro Tag${vor > 0 ? `<br>${{ woche: 'Woche', monat: 'Monat', jahr: 'Jahr' }[zr.art]} davor${laeuft ? ' bis zum gleichen Tag' : ''}: ${gold(vor)} (${proz > 0 ? '+' : ''}${zahl(proz)} %)` : ''}</div>
+    <div class="plot ${w !== null ? 'gewaehlt' : ''}"><span class="oben">${gold(top)}</span>${werte.map((g, i) => `<button class="saeule" data-saeule="${i}" aria-pressed="${i === w}" aria-label="${name(i)}: ${gold(g)}" title="${name(i)}: ${gold(g)}">${g > 0 ? `<i style="height:${Math.max(1.5, g / top * 100)}%"></i>` : ''}</button>`).join('')}</div>
+    <div class="achse" aria-hidden="true">${werte.map((_, i) => `<span>${achse(i)}</span>`).join('')}</div></div>` + unten
+    + '<p class="leise klein">Gold aus Verkäufen nach 5 % Gebühr. Matkosten sind nicht abgezogen. Tipp auf eine Säule für Einzelheiten.</p>';
+}
+
 const seiten = {
   start() {
-    const v = (stand?.verlauf || []).filter((x) => x.art === 'verkauft'), l = stand?.auktionen || [];
-    const warten = v.filter(offen).reduce((s, x) => s + netto(x), 0);
-    const seit = (t) => v.filter((x) => zaehlt(x) && x.t >= t).reduce((s, x) => s + netto(x), 0);
+    const v = (stand?.verlauf || []).filter((x) => x.art === 'verkauft' || zaehlt(x)), l = stand?.auktionen || [];
+    const warten = v.filter((x) => offen(x) && !mark(x)).reduce((s, x) => s + netto(x), 0);
+    const tage = tagesSummen(), seit = (t) => [...tage].reduce((s, [tag, g]) => s + (tag >= t ? g : 0), 0);
     const wert = l.reduce((s, a) => s + netto(a), 0), u = l.filter(unterboten).length;
     return kopf('Auktionshaus') + `<div class="karte"><div class="leise">Heute verdient</div><div class="gross">${gold(seit(tagStart(Date.now())))}</div>${warten ? `<div class="leise klein">Noch nicht bestätigt: ${gold(warten)}</div>` : ''}</div>
       <div class="zwei"><div class="karte"><div class="leise klein">Diese Woche</div><div class="wert">${gold(seit(wochenStart()))}</div></div>
@@ -287,12 +425,18 @@ const seiten = {
   },
   verlauf() {
     const l = [...(stand?.verlauf || [])].sort((a, b) => b.t - a.t);
-    if (!l.length) return kopf('Verlauf') + '<div class="karte leer">Hier stehen später deine Verkäufe.</div>';
+    const oben = kopf('Verlauf') + segment('ansicht', ansicht, [['liste', 'Liste'], ['zeit', 'Zeitstrahl']])
+      + (markenFehler ? `<div class="hinweis fehler" role="alert">Markierung noch nicht gespeichert, ich versuche es weiter: ${esc(markenFehler)}</div>` : '');
+    if (ansicht === 'zeit') return oben + zeitstrahl();
+    if (!l.length) return oben + '<div class="karte leer">Hier stehen später deine Verkäufe.</div>';
+    const p = l.filter(zuPruefen).length;
+    const filter = segment('filter', nurPruefen ? 'ja' : '', [['', 'Alle'], ['ja', `Zu prüfen (${p})`]]);
+    if (nurPruefen) return oben + filter + liste(l.filter((v) => zuPruefen(v) || v.u === gewaehlt), (v, i, a) => eintrag(v, i, a, true), 'Alles geprüft.');
     const tage = new Map();
     for (const v of l) { const t = tagStart(v.t); tage.set(t, [...(tage.get(t) || []), v]); }
-    return kopf('Verlauf') + schnittTeil() + [...tage].map(([t, vs]) => {
+    return oben + filter + '<p class="leise klein">Tipp auf einen Eintrag, um ihn zu markieren.</p>' + schnittTeil() + [...tage].map(([t, vs]) => {
       const s = vs.filter(zaehlt).reduce((x, v) => x + netto(v), 0);
-      return `<h2>${tagName(t)}${s ? ` <span class="gold">${gold(s)}</span>` : ''}</h2>` + liste(vs, verlaufReihe, '');
+      return `<h2>${tagName(t)}${s ? ` <span class="gold">${gold(s)}</span>` : ''}</h2>` + liste(vs, eintrag, '');
     }).join('');
   },
   verwaltung() {
@@ -377,10 +521,27 @@ seite.addEventListener('change', (ev) => {
   if (t.dataset.schalter) { einst[t.dataset.schalter] = t.checked; if (t.dataset.schalter === 'ruhe') zeichnen(); baldSpeichern(); }
   if (t.dataset.zahl) { einst[t.dataset.zahl] = Number(t.value); baldSpeichern(); }
 });
+function antippen(ev) {
+  const e = ev.target.closest('[data-eintrag]');
+  if (!e) return false;
+  const u = Number(e.dataset.eintrag);
+  gewaehlt = gewaehlt === u ? 0 : u;
+  zeichnen();
+  $(`[data-eintrag="${u}"]`)?.focus({ preventScroll: true });
+  return true;
+}
+seite.addEventListener('keydown', (ev) => { if ((ev.key === 'Enter' || ev.key === ' ') && antippen(ev)) ev.preventDefault(); });
 seite.addEventListener('click', async (ev) => {
+  if (antippen(ev)) return;
   const b = ev.target.closest('button');
   if (!b) return;
   if ('neu' in b.dataset) laden();
+  if ('marke' in b.dataset) { markieren(b.dataset.u, b.dataset.marke); gewaehlt = 0; zeichnen(); }
+  if ('ansicht' in b.dataset) { ansicht = b.dataset.ansicht; gewaehlt = 0; zeichnen(); }
+  if ('filter' in b.dataset) { nurPruefen = !!b.dataset.filter; gewaehlt = 0; zeichnen(); }
+  if ('zeit' in b.dataset) { zr.art = b.dataset.zeit; zr.zurueck = 0; zr.wahl = null; zeichnen(); }
+  if ('blatt' in b.dataset) { zr.zurueck = Math.max(0, zr.zurueck + Number(b.dataset.blatt)); zr.wahl = null; zeichnen(); }
+  if ('saeule' in b.dataset) { const i = Number(b.dataset.saeule); zr.wahl = zr.wahl === i ? null : i; gewaehlt = 0; zeichnen(); }
   if ('schnitte' in b.dataset) { alleSchnitte = !alleSchnitte; zeichnen(); }
   if ('push' in b.dataset) {
     b.disabled = true; melden('Richte ein ...');
@@ -392,7 +553,8 @@ seite.addEventListener('click', async (ev) => {
   }
   if ('abmelden' in b.dataset) {
     if (b.dataset.abmelden !== 'ja') { b.dataset.abmelden = 'ja'; b.textContent = 'Wirklich löschen? Nochmal tippen'; return; }
-    for (const k of ['zugang', 'stand']) lager.schreiben(k, null);
+    for (const k of ['zugang', 'stand', 'marken', 'neueMarken']) lager.schreiben(k, null);
+    marken = {}; neueMarken = {}; clearTimeout(markenUhr);
     zugang = stand = einst = einstSha = null; zeichnen();
   }
 });

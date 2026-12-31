@@ -1,4 +1,4 @@
-// Auktionshaus 1.1.1: vergleicht die eigenen Auktionen mit Blizzards Daten.
+// Auktionshaus 1.2.0: vergleicht die eigenen Auktionen mit Blizzards Daten.
 // Läuft bei GitHub. Alle gespeicherten Daten sind mit dem Passwort verschlüsselt.
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
@@ -45,7 +45,7 @@ export function entschluesseln(paket, passwort) {
 
 // ------------------------------------------------------------ Auswertung
 export function leererStand() {
-  return { v: 2, blizzard: {}, lauf: 0, eingang: 0, chars: {}, auktionen: [], verlauf: [], items: {}, gemeldet: {}, wartend: [], realms: {}, test: 0, hinweis: '' };
+  return { v: 2, blizzard: {}, lauf: 0, eingang: 0, chars: {}, auktionen: [], verlauf: [], items: {}, archiv: {}, nr: 0, gemeldet: {}, wartend: [], realms: {}, test: 0, hinweis: '' };
 }
 
 function eintragen(z, a, menge, art, zeit, sicher) {
@@ -55,6 +55,8 @@ function eintragen(z, a, menge, art, zeit, sicher) {
     e.st = a.st;
     if (zeit - Math.max(a.a || 0, a.st) > GENAU) e.h = 1;
   }
+  z.nr = (z.nr || 0) + 1;
+  e.u = z.nr; // feste Nummer, damit Markierungen am richtigen Eintrag bleiben
   z.verlauf.push(e);
   return e;
 }
@@ -79,6 +81,7 @@ function unzuverlaessig(z, a) {
 
 // Einträge aus älteren Versionen: komplett verschwundene kennzeichnen
 export function umstellen(z) {
+  for (const v of z.verlauf) if (!v.u) { z.nr = (z.nr || 0) + 1; v.u = z.nr; }
   if (z.v >= 2) return;
   const laufend = new Set(z.auktionen.map((a) => a.id));
   const letzte = new Map();
@@ -86,6 +89,14 @@ export function umstellen(z) {
   for (const [id, v] of letzte) if (!laufend.has(id) && !v.ok) v.ganz = 1;
   z.v = 2;
 }
+
+// Zählt der Eintrag als verdient? Die eigene Markierung geht vor.
+// Dieselbe Regel steht in index.html (zaehlt).
+export function zaehlt(v, mark) {
+  if (mark) return mark === 'stimmt' && v.art !== 'abgelaufen';
+  return v.art === 'verkauft' && (v.ok || !v.ganz);
+}
+const TAG = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Berlin' }); // 2026-12-31
 
 function zurueckholbar(z, jetzt) {
   return z.verlauf.filter((v) => v.ganz && v.auk && !v.ok && (!v.auk.e || v.auk.e > jetzt));
@@ -278,9 +289,18 @@ export function unterbotenPruefen(z) {
   return melden;
 }
 
-export function aufraeumen(z, jetzt) {
+export function aufraeumen(z, jetzt, marken = {}) {
   for (const v of z.verlauf) if (v.auk && (v.ok || jetzt - v.t > 3 * 86400000)) delete v.auk;
-  z.verlauf = z.verlauf.filter((v) => jetzt - v.t < VERLAUF_TAGE * 86400000).sort((a, b) => a.t - b.t).slice(-VERLAUF_MAX);
+  const alle = z.verlauf.sort((a, b) => a.t - b.t);
+  z.verlauf = alle.filter((v) => jetzt - v.t < VERLAUF_TAGE * 86400000).slice(-VERLAUF_MAX);
+  // Was hier herausfällt, bleibt als Tagessumme für den Zeitstrahl erhalten
+  const bleibt = new Set(z.verlauf);
+  z.archiv ||= {};
+  for (const v of alle) {
+    if (bleibt.has(v) || !zaehlt(v, marken[v.u]?.w)) continue;
+    const tag = TAG.format(v.t);
+    z.archiv[tag] = Math.round((z.archiv[tag] || 0) + v.q * v.p * (1 - GEBUEHR));
+  }
   const benutzt = new Set([...z.auktionen, ...z.verlauf].map((x) => x.n));
   for (const k of Object.keys(z.items)) if (!benutzt.has(k)) delete z.items[k];
 }
@@ -397,10 +417,17 @@ export function umgebung(env, holen = fetch) {
       return d ? { sha: d.sha, paket: JSON.parse(Buffer.from(d.content, 'base64').toString('utf8')) } : null;
     },
     async schreiben(datei, paket, sha) {
-      await gh(`/contents/${datei}`, {
+      const opt = {
         method: 'PUT',
         body: JSON.stringify({ message: 'Stand', branch: 'daten', sha, content: Buffer.from(JSON.stringify(paket)).toString('base64') }),
-      });
+      };
+      // 409: Die App hat im selben Moment etwas gespeichert
+      for (let versuch = 0; ; versuch++) {
+        try { return void await gh(`/contents/${datei}`, opt); } catch (f) {
+          if (f.status !== 409 || versuch >= 3) throw f;
+          await new Promise((ok) => setTimeout(ok, 1500));
+        }
+      }
     },
     // Sonst schaltet GitHub geplante Läufe nach 60 ruhigen Tagen ab
     async wachHalten() {
@@ -432,6 +459,12 @@ export async function lauf(env, u, jetzt = Date.now(), log = console.log) {
   const e = await u.lesen('einstellungen.json');
   if (e) {
     try { einst = { ...einst, ...entschluesseln(e.paket, pw) }; } catch { z.hinweis = 'Das Passwort in der App stimmt nicht mit GitHub überein.'; }
+  }
+
+  let marken = {};
+  const mk = await u.lesen('markierungen.json');
+  if (mk) {
+    try { marken = entschluesseln(mk.paket, pw).m || {}; } catch { z.hinweis = 'Das Passwort in der App stimmt nicht mit GitHub überein.'; }
   }
 
   let neuerEingang = false;
@@ -524,7 +557,7 @@ export async function lauf(env, u, jetzt = Date.now(), log = console.log) {
   }
 
   z.lauf = jetzt;
-  aufraeumen(z, jetzt);
+  aufraeumen(z, jetzt, marken);
   await u.schreiben('stand.json', verschluesseln(z, pw, alt?.paket.s), alt?.sha);
   await u.wachHalten();
   log(`Fertig: ${z.auktionen.length} laufend, ${verkaeufe.length} Änderungen`);
