@@ -1,4 +1,4 @@
-// Auktionshaus 1.2.1: vergleicht die eigenen Auktionen mit Blizzards Daten.
+// Auktionshaus 1.3.0: vergleicht die eigenen Auktionen mit Blizzards Daten.
 // Läuft bei GitHub. Alle gespeicherten Daten sind mit dem Passwort verschlüsselt.
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
@@ -11,6 +11,10 @@ const PUFFER = 20 * MINUTE;       // so viel jünger muss Blizzards Stand sein
 const GENAU = 90 * MINUTE;        // größere Lücke: Verkaufszeit nur "höchstens"
 const VERLAUF_TAGE = 90;
 const VERLAUF_MAX = 400;
+const PREIS_STUNDEN = 72;         // so lange bleibt jeder Stundenwert
+const PREIS_TAGE = 366;           // so lange bleibt der Durchschnitt je Tag
+const PREIS_VERGESSEN = 90;       // Tage ohne eigene Auktion, dann fällt das Item weg
+const PREIS_ANTEIL = 0.05;        // Stapelware: Durchschnitt der günstigsten 5 %
 const REGION = { 1: 'us', 2: 'kr', 3: 'eu', 4: 'tw' };
 
 export const STANDARD = { verkauft: true, unterboten: true, ruhe: false, von: 22, bis: 7 };
@@ -273,6 +277,91 @@ export function listeVerarbeiten(z, liste, S, passt, ware) {
   return neu;
 }
 
+// ------------------------------------------------------------ Preisverlauf
+// preise.json:    l[Liste|Item] = { n, w, z: zuletzt selbst eingestellt, st: [[Zeit, Preis, Menge]] }
+// preistage.json: l[Liste|Item] = { tg: { Tag: [Preis, Menge, Stunden] }, uh: 24x [Summe, Anzahl] }
+// uh: Preis der Stunde geteilt durch den Durchschnitt ihres Tages
+export function marktpreis(angebote, ware) {
+  const l = angebote.map((e) => [ware ? e.unit_price : e.buyout, e.quantity || 1]).filter(([p]) => p > 0).sort((a, b) => a[0] - b[0]);
+  const menge = l.reduce((s, [, q]) => s + q, 0);
+  if (!menge) return [0, 0];
+  if (!ware) return [l[0][0], menge];
+  const ziel = Math.ceil(menge * PREIS_ANTEIL);
+  let rest = ziel, summe = 0;
+  for (const [p, q] of l) {
+    const k = Math.min(q, rest);
+    summe += k * p;
+    rest -= k;
+    if (!rest) break;
+  }
+  return [Math.round(summe / ziel), menge];
+}
+
+export function preiseMerken(pr, z, quelle, liste, S, passt, ware, jetzt) {
+  for (const a of z.auktionen.filter(passt)) {
+    const k = a.kennung || (ware && a.w === 1 ? String(a.item) : '');
+    if (!k) continue;
+    const e = (pr.l[`${quelle}|${k}`] ||= { n: a.n, w: ware ? 1 : 2, st: [] });
+    e.n = a.n;
+    e.z = jetzt;
+  }
+  // Schon verkaufte Stapelware aus dem Verlauf gehört auch dazu
+  const frueher = new Map();
+  if (ware) for (const v of z.verlauf) { const id = /^i(\d+)/.exec(v.n)?.[1]; if (id && jetzt - v.t < PREIS_VERGESSEN * 86400000) frueher.set(id, v); }
+  const angebote = new Map();
+  for (const k of Object.keys(pr.l)) if (k.startsWith(quelle + '|')) angebote.set(k, []);
+  for (const e of liste) {
+    const id = ware ? String(e.item.id) : einzelKennung(e), k = `${quelle}|${id}`;
+    if (!angebote.has(k)) {
+      const v = frueher.get(id);
+      if (!v) continue;
+      pr.l[k] = { n: v.n, w: 1, z: v.t, st: [] };
+      angebote.set(k, []);
+    }
+    angebote.get(k).push(e);
+  }
+  for (const [k, l] of angebote) {
+    const e = pr.l[k];
+    if (e.st.length && e.st.at(-1)[0] >= S) continue;
+    e.st.push([S, ...marktpreis(l, ware)]);
+  }
+}
+
+const STUNDE = new Intl.DateTimeFormat('de-DE', { hour: 'numeric', hourCycle: 'h23', timeZone: 'Europe/Berlin' });
+const stundeVon = (t) => Number(STUNDE.format(t).replace(/\D/g, ''));
+
+// Abgeschlossene Tage zusammenfassen, dann alte Stundenwerte wegwerfen.
+// Ergebnis: true, wenn sich die Tageswerte geändert haben
+export function preiseAufraeumen(pr, pt, jetzt) {
+  const heute = TAG.format(jetzt);
+  let neu = false;
+  for (const [k, e] of Object.entries(pr.l)) {
+    if (jetzt - e.z > PREIS_VERGESSEN * 86400000) { delete pr.l[k]; continue; }
+    const tage = new Map();
+    for (const x of e.st) {
+      const tag = TAG.format(x[0]);
+      if (tag < heute && x[1]) tage.set(tag, [...(tage.get(tag) || []), x]);
+    }
+    for (const [tag, xs] of tage) {
+      const d = (pt.l[k] ||= { tg: {}, uh: [...Array(24)].map(() => [0, 0]) });
+      if (d.tg[tag]) continue;
+      const schnitt = xs.reduce((s, x) => s + x[1], 0) / xs.length;
+      d.tg[tag] = [Math.round(schnitt), Math.round(xs.reduce((s, x) => s + x[2], 0) / xs.length), xs.length];
+      // Uhrzeiten nur vergleichen, wenn der Tag gut abgedeckt ist
+      if (xs.length >= 12) for (const x of xs) { const u = d.uh[stundeVon(x[0])]; u[0] = Math.round((u[0] + x[1] / schnitt) * 10000) / 10000; u[1]++; }
+      neu = true;
+    }
+    e.st = e.st.filter((x) => jetzt - x[0] <= PREIS_STUNDEN * 3600000);
+  }
+  for (const k of Object.keys(pt.l)) if (!pr.l[k]) { delete pt.l[k]; neu = true; }
+  if (neu) tageKuerzen(pt, jetzt, PREIS_TAGE);
+  return neu;
+}
+function tageKuerzen(pt, jetzt, tage) {
+  const ab = TAG.format(jetzt - tage * 86400000);
+  for (const d of Object.values(pt.l)) for (const t of Object.keys(d.tg)) if (t < ab) delete d.tg[t];
+}
+
 // Pro Item nur einmal melden, bis man wieder der Billigste ist
 export function unterbotenPruefen(z) {
   const gruppen = new Map();
@@ -296,7 +385,7 @@ export function unterbotenPruefen(z) {
   return melden;
 }
 
-export function aufraeumen(z, jetzt, marken = {}) {
+export function aufraeumen(z, jetzt, marken = {}, preisItems = []) {
   for (const v of z.verlauf) if (v.auk && (v.ok || jetzt - v.t > 3 * 86400000)) delete v.auk;
   const alle = z.verlauf.sort((a, b) => a.t - b.t);
   z.verlauf = alle.filter((v) => jetzt - v.t < VERLAUF_TAGE * 86400000).slice(-VERLAUF_MAX);
@@ -308,7 +397,7 @@ export function aufraeumen(z, jetzt, marken = {}) {
     const tag = TAG.format(v.t);
     z.archiv[tag] = Math.round((z.archiv[tag] || 0) + v.q * v.p * (1 - GEBUEHR));
   }
-  const benutzt = new Set([...z.auktionen, ...z.verlauf].map((x) => x.n));
+  const benutzt = new Set([...z.auktionen, ...z.verlauf, ...preisItems].map((x) => x.n));
   for (const k of Object.keys(z.items)) if (!benutzt.has(k)) delete z.items[k];
 }
 
@@ -489,6 +578,14 @@ export async function lauf(env, u, jetzt = Date.now(), log = console.log) {
     }
   }
 
+  // Preisverlauf: Fehler hier dürfen den Rest nicht aufhalten
+  const preisdatei = async (name) => {
+    const d = await u.lesen(name);
+    return { sha: d?.sha, salz: d?.paket.s, neu: !d, inhalt: d ? entschluesseln(d.paket, pw) : { v: 1, l: {} } };
+  };
+  let P = null, PT = null, preiseNeu = false;
+  try { [P, PT] = [await preisdatei('preise.json'), await preisdatei('preistage.json')]; } catch (f) { P = null; log('Preisverlauf nicht lesbar:', f.message); }
+
   // Blizzards Listen: Stapelware je Region, Einzelstücke je Server
   const verkaeufe = [];
   const quellen = new Map();
@@ -507,11 +604,22 @@ export async function lauf(env, u, jetzt = Date.now(), log = console.log) {
       quellen.set(`server-${c.g}-${cr}`, { region: c.g, pfad: `/data/wow/connected-realm/${cr}/auctions`, ware: false, passt: (x) => x.w !== 1 && z.realms[`${z.chars[x.c].g}-${z.chars[x.c].r}`] === cr });
     }
   }
+  // Listen, die nur noch für den Preisverlauf gebraucht werden
+  if (P) {
+    const g = Object.values(z.chars)[0]?.g;
+    const namen = new Set(Object.keys(P.inhalt.l).map((k) => k.split('|')[0]));
+    if (g && z.verlauf.length) namen.add(`ware-${g}`);
+    for (const name of namen) {
+      if (quellen.has(name)) continue;
+      const [art, region, cr] = name.split('-');
+      quellen.set(name, { region, pfad: art === 'ware' ? '/data/wow/auctions/commodities' : `/data/wow/connected-realm/${cr}/auctions`, ware: art === 'ware', passt: () => false });
+    }
+  }
   for (const [name, q] of quellen) {
     try {
       const r = await u.blizzard(q.region, q.pfad);
       const S = Date.parse(r.headers.get('last-modified')) || jetzt;
-      if (S === z.blizzard[name] && !neuerEingang) {
+      if (S === z.blizzard[name] && !neuerEingang && !P?.neu) {
         await r.body?.cancel();
         log(name, 'unverändert');
         continue;
@@ -520,6 +628,9 @@ export async function lauf(env, u, jetzt = Date.now(), log = console.log) {
       if (!liste.length) { log(name, 'leer, übersprungen'); continue; }
       verkaeufe.push(...listeVerarbeiten(z, liste, S, q.passt, q.ware));
       z.blizzard[name] = S;
+      if (P) {
+        try { preiseMerken(P.inhalt, z, name, liste, S, q.passt, q.ware, jetzt); preiseNeu = true; } catch (f) { log('Preise:', f.message); }
+      }
       log(name, liste.length, 'Auktionen, Stand', new Date(S).toISOString());
     } catch (f) {
       log('Fehler bei', name, f.message);
@@ -564,8 +675,26 @@ export async function lauf(env, u, jetzt = Date.now(), log = console.log) {
   }
 
   z.lauf = jetzt;
-  aufraeumen(z, jetzt, marken);
+  aufraeumen(z, jetzt, marken, P ? Object.values(P.inhalt.l) : []);
   await u.schreiben('stand.json', verschluesseln(z, pw, alt?.paket.s), alt?.sha);
+  if (P && preiseNeu) {
+    try {
+      const tageNeu = preiseAufraeumen(P.inhalt, PT.inhalt, jetzt);
+      // Tageswerte zuerst: Geht das schief, sind die Stundenwerte noch da
+      if (tageNeu) {
+        let paket;
+        // GitHub liefert Dateien über 1 MB nicht mehr direkt aus
+        for (const tage of [PREIS_TAGE, 180, 90, 30]) {
+          tageKuerzen(PT.inhalt, jetzt, tage);
+          paket = verschluesseln(PT.inhalt, pw, PT.salz);
+          if (JSON.stringify(paket).length < 900000) break;
+        }
+        await u.schreiben('preistage.json', paket, PT.sha);
+      }
+      await u.schreiben('preise.json', verschluesseln(P.inhalt, pw, P.salz), P.sha);
+      log('Preise:', Object.keys(P.inhalt.l).length, 'Items');
+    } catch (f) { log('Preise nicht gespeichert:', f.message); }
+  }
   await u.wachHalten();
   log(`Fertig: ${z.auktionen.length} laufend, ${verkaeufe.length} Änderungen`);
   return z;

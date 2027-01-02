@@ -70,6 +70,20 @@ svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .saeule i{display:block;width:100%;max-width:24px;background:var(--gold);border-radius:4px 4px 0 0}.plot.gewaehlt .saeule i{opacity:.4}.plot.gewaehlt .saeule[aria-pressed=true] i{opacity:1}
 .achse{display:flex;font-size:12px;color:var(--leise);margin-top:5px}.achse span{flex:1;min-width:0;text-align:center;white-space:nowrap}
 .zeile{display:flex;justify-content:space-between;gap:12px;padding:11px 14px;border-top:1px solid var(--linie);font-variant-numeric:tabular-nums}.zeile:first-child{border-top:0}
+[data-preis]{cursor:pointer}[data-preis]:focus-visible{outline:2px solid var(--gold);outline-offset:-2px}
+.weiter{color:var(--leise);flex:none;margin-left:-4px;font-size:20px}
+.segment.eng button{font-size:14px;padding:8px 0}
+.kurve{position:relative;height:190px;margin:14px 62px 0 0;touch-action:pan-y;cursor:crosshair}
+.kurve svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;stroke-linejoin:round}
+.kurve .gitter{position:absolute;left:0;right:0;border-top:1px solid var(--linie)}
+.kurve .ylab{position:absolute;left:100%;padding-left:8px;transform:translateY(-50%);font-size:12px;color:var(--leise);white-space:nowrap}
+.kurve .eigen{position:absolute;left:0;right:0;border-top:2px dashed var(--text);opacity:.65}
+.legende{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:13.5px}.legende i{width:22px;border-top:2px dashed var(--text);opacity:.65}
+.punkt{position:absolute;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;background:var(--gold);box-shadow:0 0 0 2px var(--karte)}
+.faden{position:absolute;top:0;bottom:0;border-left:1px solid var(--leise)}
+.xachse{position:relative;height:18px;margin:6px 62px 0 0;font-size:12px;color:var(--leise)}.xachse span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.xachse span:first-child{transform:none}
+details{margin-top:12px}summary{cursor:pointer;color:var(--leise);padding:8px 0}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -83,7 +97,7 @@ svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 </nav>
 <script>
 'use strict';
-const VERSION = '1.2.1';
+const VERSION = '1.3.0';
 const GEBUEHR = 0.05, RUNDEN = 310000;
 const STANDARD = { verkauft: true, unterboten: true, ruhe: false, von: 22, bis: 7 };
 const $ = (s, w = document) => w.querySelector(s);
@@ -99,6 +113,7 @@ let stand = lager.lesen('stand');
 let einst = null, einstSha = null;
 let marken = lager.lesen('marken') || {}, markenSha = null; // Eintragsnummer -> { w }
 let neueMarken = lager.lesen('neueMarken') || {};            // noch nicht bei GitHub gespeichert
+let preise = lager.lesen('preise'), preistage = lager.lesen('preistage'), preisFehler = '';
 let tab = 'start', laedt = false, fehler = '', geholt = 0;
 
 // ------------------------------------------------ Hilfen
@@ -279,7 +294,11 @@ async function laden() {
   if (laedt || !zugang) return;
   laedt = true; zeichnen();
   try {
-    const [s, e, mk] = await Promise.all([lesen('stand.json'), einst ? null : lesen('einstellungen.json'), lesen('markierungen.json')]);
+    const still = (datei) => lesen(datei).then((d) => ({ d }), (f) => ({ f }));
+    const [s, e, mk, p1, p2] = await Promise.all([lesen('stand.json'), einst ? null : lesen('einstellungen.json'), lesen('markierungen.json'), still('preise.json'), still('preistage.json')]);
+    preisFehler = (p1.f || p2.f)?.message || '';
+    if (!p1.f) { preise = p1.d?.inhalt || null; lager.schreiben('preise', preise); }
+    if (!p2.f) { preistage = p2.d?.inhalt || null; lager.schreiben('preistage', preistage); }
     markenMischen(mk?.inhalt.m || {});
     if (Object.keys(neueMarken).length) markenBald();
     if (s) { stand = s.inhalt; lager.schreiben('stand', stand); }
@@ -303,13 +322,14 @@ const unterboten = (a) => a.u && a.u < a.p;
 function auktionReihe(a, schnitt) {
   const weg = a.q0 - a.q;
   const zeiten = [seit(a), schnitt ? 'im Schnitt weg in ' + dauer(schnitt.ms) : ''].filter(Boolean).join(', ');
-  return `<div class="reihe">${bild(a.n)}<div class="mitte"><div class="name">${itemName(a.n)}</div>
+  const k = preisSchluessel(a);
+  return `<div class="reihe" ${k ? `data-preis="${esc(k)}" role="button" tabindex="0"` : ''}>${bild(a.n)}<div class="mitte"><div class="name">${itemName(a.n)}</div>
     <div class="leise klein">${a.q0 > 1 ? `${zahl(a.q)} von ${zahl(a.q0)} übrig` : '1 Stück'}${rest(a) ? ', ' + rest(a) : ''}</div>
     ${zeiten ? `<div class="leise klein">${zeiten[0].toUpperCase() + zeiten.slice(1)}</div>` : ''}
     ${a.unsicht ? '<div class="leise klein">Bei Blizzard nicht sichtbar</div>' : ''}
     ${unterboten(a) ? `<div class="marke">Unterboten: ab ${gold(a.u)}</div>` : ''}
     ${weg > 0 ? `<div class="balken"><i style="width:${Math.min(100, weg / a.q0 * 100)}%"></i></div>` : ''}</div>
-    <div class="rechts"><div class="gold">${gold(a.p)}</div>${a.q > 1 ? '<div class="leise klein">pro Stück</div>' : ''}</div></div>`;
+    <div class="rechts"><div class="gold">${gold(a.p)}</div>${a.q > 1 ? '<div class="leise klein">pro Stück</div>' : ''}</div>${k ? '<div class="weiter" aria-hidden="true">›</div>' : ''}</div>`;
 }
 const ART = { verkauft: 'Verkauft', abgelaufen: 'Abgelaufen', beendet: 'Beendet, Ergebnis offen' };
 let gewaehlt = 0;
@@ -410,6 +430,136 @@ function zeitstrahl() {
     + '<p class="leise klein">Gold aus Verkäufen nach 5 % Gebühr. Matkosten sind nicht abgezogen. Tipp auf eine Säule für Einzelheiten.</p>';
 }
 
+// ------------------------------------------------ Preise
+let preisWahl = null, preisZurueck = '', preisZeit = '24', kurvenDaten = null;
+const ZEITEN = [['24', '24 Std.'], ['72', '3 Tage'], ['7', '7 Tage'], ['30', '30 Tage'], ['365', '1 Jahr']];
+// Eigene Auktion zum Preisverlauf
+function preisSchluessel(a) {
+  const l = preise?.l || {};
+  if (a.kennung) { const k = Object.keys(l).find((x) => x.slice(x.indexOf('|') + 1) === a.kennung && l[x].n === a.n); if (k) return k; }
+  return Object.keys(l).find((x) => l[x].n === a.n) || '';
+}
+const eigenerPreis = (e) => { const p = (stand?.auktionen || []).filter((a) => a.n === e.n).map((a) => a.p); return p.length ? Math.min(...p) : 0; };
+const prozent = (x) => { const r = Math.round(x * 1000) / 10; return `${r > 0 ? '+' : r < 0 ? '−' : '±'}${Math.abs(r).toLocaleString('de-DE', { maximumFractionDigits: Math.abs(r) < 10 ? 1 : 0 })} %`; };
+// Veränderung zum Stand vor 24 Stunden, null = unbekannt
+function zuGestern(e) {
+  const j = e.st.at(-1);
+  if (!j?.[1]) return null;
+  const ziel = j[0] - 86400000;
+  const d = e.st.filter((x) => x[1] && Math.abs(x[0] - ziel) <= 3 * 3600000).sort((a, b) => Math.abs(a[0] - ziel) - Math.abs(b[0] - ziel))[0];
+  return d ? j[1] / d[1] - 1 : null;
+}
+const aenderung = (x) => x === null ? '' : `<span class="${x > 0.0005 ? 'gruen' : x < -0.0005 ? 'rot' : 'leise'}">${prozent(x)}</span>`;
+function preisReihe([k, e]) {
+  const j = e.st.at(-1), d = zuGestern(e);
+  return `<div class="reihe" data-preis="${esc(k)}" role="button" tabindex="0">${bild(e.n)}<div class="mitte"><div class="name">${itemName(e.n)}</div>
+    <div class="leise klein">${j?.[2] ? `${zahl(j[2])} Stück im Auktionshaus` : 'Gerade nicht im Auktionshaus'}</div></div>
+    <div class="rechts"><div class="gold">${j?.[1] ? gold(j[1]) : '–'}</div><div class="klein">${aenderung(d)}</div></div><div class="weiter" aria-hidden="true">›</div></div>`;
+}
+const tagZeit = (tag) => { const [j, m, d] = tag.split('-').map(Number); return new Date(j, m - 1, d, 12).getTime(); };
+// Werte eines Zeitraums: [Zeit, Preis, Menge], ältere Tage als Tagesdurchschnitt
+function preisWerte(k, zeit) {
+  const e = preise.l[k], n = Number(zeit), ende = Date.now();
+  if (n === 24 || n === 72) return e.st.filter((x) => x[1] && x[0] > ende - n * 3600000);
+  const tage = new Map(Object.entries(preistage?.l[k]?.tg || {}).map(([t, [p, m]]) => [tagZeit(t), [p, m]]));
+  const lose = new Map();
+  for (const x of e.st) if (x[1]) { const t = new Date(x[0]).setHours(12, 0, 0, 0); if (!tage.has(t)) lose.set(t, [...(lose.get(t) || []), x]); }
+  const mittel = (xs, i) => xs.reduce((s, x) => s + x[i], 0) / xs.length;
+  for (const [t, xs] of lose) tage.set(t, [mittel(xs, 1), Math.round(mittel(xs, 2))]);
+  const ab = new Date(tagStart(ende)); ab.setDate(ab.getDate() - n + 1);
+  return [...tage].map(([t, [p, m]]) => [t, p, m]).filter((x) => x[0] >= ab.getTime()).sort((a, b) => a[0] - b[0]);
+}
+function skala(von, bis) { // glatte Achse mit 3 bis 5 Linien
+  const spanne = Math.max(bis - von, bis * 0.02, 100), roh = spanne / 3, p = 10 ** Math.floor(Math.log10(roh));
+  const s = [1, 2, 2.5, 5, 10].map((f) => f * p).find((x) => x >= roh);
+  const u = Math.max(0, Math.floor(von / s) * s), l = [u];
+  while (l.at(-1) < bis) l.push(l.at(-1) + s);
+  if (l.length < 2) l.push(u + s);
+  return l;
+}
+function kurve(k) {
+  const e = preise.l[k], w = preisWerte(k, preisZeit), stuendlich = Number(preisZeit) === 24 || Number(preisZeit) === 72, mein = eigenerPreis(e);
+  kurvenDaten = null;
+  if (!w.length) return '<div class="leer">Für diesen Zeitraum gibt es noch keine Preise.</div>';
+  const ps = w.map((x) => x[1]), min = Math.min(...ps), max = Math.max(...ps);
+  // Liegt der eigene Preis weit weg, würde er die Kurve platt drücken
+  const passt = mein && mein <= max * 1.6 && mein >= min / 1.6;
+  const l = skala(passt ? Math.min(min, mein) : min, passt ? Math.max(max, mein) : max), u = l[0], o = l.at(-1);
+  const t1 = w.length > 1 ? w[0][0] : w[0][0] - 1, t2 = w.length > 1 ? w.at(-1)[0] : w[0][0] + 1;
+  const X = (t) => (t - t1) / (t2 - t1) * 100, Y = (p) => (o - p) / (o - u) * 100;
+  const luecke = stuendlich ? 2.6 * 3600000 : 1.6 * 86400000;
+  const pfad = w.map((x, i) => `${i && x[0] - w[i - 1][0] <= luecke ? 'L' : 'M'}${X(x[0]).toFixed(2)} ${Y(x[1]).toFixed(2)}`).join('');
+  const zeit = (t) => preisZeit === '24' ? uhr(t) : preisZeit === '365' ? datum(t, { month: 'short', year: '2-digit' }) : datum(t, { day: 'numeric', month: 'numeric' });
+  // Gleichmäßig verteilte Beschriftung ohne Dopplungen
+  const marken = w.length > 1 ? [0, 1, 2, 3].map((i) => t1 + (t2 - t1) * i / 3.3).map((t) => [X(t), zeit(t)]).filter((m, i, a) => !a.slice(0, i).some((n) => n[1] === m[1])) : [[50, zeit(w[0][0])]];
+  const einzeln = w.filter((x, i) => !(i && x[0] - w[i - 1][0] <= luecke) && !(w[i + 1] && w[i + 1][0] - x[0] <= luecke));
+  kurvenDaten = { w, X, Y, stuendlich };
+  const wannText = (t) => stuendlich ? wann(t) : datum(t, { weekday: 'short', day: 'numeric', month: 'numeric', year: '2-digit' });
+  kurvenDaten.wannText = wannText;
+  return `<div class="leise klein" id="ablesen" role="status">Tipp in die Kurve, um einen Wert abzulesen.</div>
+    <div class="kurve" role="img" aria-label="Preisverlauf von ${gold(ps[0])} bis ${gold(ps.at(-1))}, niedrigster ${gold(min)}, höchster ${gold(max)}">
+    ${l.map((p) => `<div class="gitter" style="top:${Y(p)}%"></div><span class="ylab" style="top:${Y(p)}%">${gold(p)}</span>`).join('')}
+    ${passt ? `<div class="eigen" style="top:${Y(mein)}%"></div>` : ''}
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="${pfad}" vector-effect="non-scaling-stroke" style="stroke:var(--gold);stroke-width:2"/></svg>
+    ${einzeln.map((x) => `<i class="punkt" style="left:${X(x[0])}%;top:${Y(x[1])}%"></i>`).join('')}
+    <div class="faden" hidden></div><i class="punkt" id="punkt" hidden></i></div>
+    <div class="xachse" aria-hidden="true">${marken.map(([x, t]) => `<span style="left:${x}%">${t}</span>`).join('')}</div>
+    ${passt ? `<div class="legende"><i></i>Dein Preis ${gold(mein)}</div>` : ''}
+    ${mein && !passt ? `<p class="leise klein">Dein Preis liegt mit ${gold(mein)} weit ${mein > max ? 'über' : 'unter'} der Kurve.</p>` : ''}
+    <details><summary>Alle Werte</summary>${[...w].reverse().map((x) => `<div class="zeile"><span>${wannText(x[0])}</span><span>${gold(x[1])}</span></div>`).join('')}</details>`;
+}
+// Drei Stunden am Stück bzw. Wochentage mit dem höchsten und niedrigsten Preis
+function besteZeit(k) {
+  const d = preistage?.l[k], volle = Object.values(d?.tg || {}).filter((x) => x[2] >= 12).length, NOETIG = 14;
+  if (volle < NOETIG) return `<p class="leise">Dafür braucht die App etwa ${NOETIG} volle Tage. ${volle ? `${volle} ${volle === 1 ? 'ist' : 'sind'} schon da.` : 'Sie sammelt gerade.'}</p>`;
+  const fenster = [...Array(24).keys()].map((h) => { const u = [0, 1, 2].map((i) => d.uh[(h + i) % 24]), n = u.reduce((s, x) => s + x[1], 0); return [h, n >= 20 ? u.reduce((s, x) => s + x[0], 0) / n - 1 : null]; }).filter((x) => x[1] !== null);
+  const tg = Object.entries(d.tg).map(([t, [p]]) => [tagZeit(t), p]), wt = [...Array(7)].map(() => []);
+  for (const [t, p] of tg) {
+    const um = tg.filter(([x]) => Math.abs(x - t) <= 3.5 * 86400000);
+    if (um.length >= 5) wt[new Date(t).getDay()].push(p / (um.reduce((s, x) => s + x[1], 0) / um.length) - 1);
+  }
+  const TAGE = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+  const tage = wt.map((x, i) => [i, x.length >= 2 ? x.reduce((a, b) => a + b, 0) / x.length : null]).filter((x) => x[1] !== null);
+  const zeile = (titel, l, name) => {
+    if (l.length < 5) return '';
+    const s = [...l].sort((a, b) => b[1] - a[1]), hoch = s[0], tief = s.at(-1);
+    if (hoch[1] - tief[1] < 0.01) return `<div class="zeile"><span>${titel}</span><span>kaum Unterschied</span></div>`;
+    return `<div class="zeile"><span>${titel}, am höchsten</span><span>${name(hoch[0])} ${aenderung(hoch[1])}</span></div><div class="zeile"><span>${titel}, am niedrigsten</span><span>${name(tief[0])} ${aenderung(tief[1])}</span></div>`;
+  };
+  return `<div class="liste">${zeile('Uhrzeit', fenster, (h) => `${h} bis ${(h + 3) % 24} Uhr`)}${zeile('Wochentag', tage, (i) => TAGE[i])}</div><p class="leise klein">Im Vergleich zum Durchschnitt des Tages oder der Woche. Das ist ein Muster aus der Vergangenheit, keine Vorhersage.</p>`;
+}
+function preisSeite() {
+  const l = preise?.l || {}, f = preisFehler ? `<div class="hinweis fehler" role="alert">Preise nicht geladen: ${esc(preisFehler)}</div>` : '';
+  if (preisWahl && l[preisWahl]) {
+    const e = l[preisWahl], j = e.st.at(-1), d = zuGestern(e), ps = preisWerte(preisWahl, preisZeit).map((x) => x[1]);
+    return f + `<p style="margin-top:0"><button data-preiszu>‹ ${preisZurueck === 'auktionen' ? 'Zu den Auktionen' : 'Alle Preise'}</button></p>
+      <div class="karte"><div class="reihe" style="padding:0 0 10px">${bild(e.n)}<div class="mitte"><div class="name">${itemName(e.n)}</div><div class="leise klein">${j?.[2] ? `${zahl(j[2])} Stück im Auktionshaus` : 'Gerade nicht im Auktionshaus'}</div></div></div>
+      <div class="gross">${j?.[1] ? gold(j[1]) : '–'}</div><div class="klein">${d === null ? '<span class="leise">Vergleich mit gestern erst nach 24 Stunden</span>' : aenderung(d) + ' <span class="leise">zu gestern</span>'}${j ? `<span class="leise">, Stand ${wann(j[0])}</span>` : ''}</div></div>`
+      + segment('preiszeit', preisZeit, ZEITEN).replace('class="segment"', 'class="segment eng"') + `<div class="karte">${kurve(preisWahl)}</div>
+      ${ps.length ? `<div class="zwei"><div class="karte"><div class="leise klein">Niedrigster</div><div class="wert">${gold(Math.min(...ps))}</div></div><div class="karte"><div class="leise klein">Höchster</div><div class="wert">${gold(Math.max(...ps))}</div></div></div>` : ''}
+      <h2>Beste Zeit</h2>${besteZeit(preisWahl)}
+      <p class="leise klein">${e.w === 1 ? 'Durchschnitt der günstigsten 5 % im Auktionshaus.' : 'Günstigster Preis auf deinem Server.'} Stündlich für 3 Tage, davor der Durchschnitt pro Tag.</p>`;
+  }
+  const sortiert = Object.entries(l).sort((a, b) => b[1].z - a[1].z || item(a[1].n).name.localeCompare(item(b[1].n).name, 'de'));
+  return f + liste(sortiert, preisReihe, 'Noch keine Preise. Sie kommen mit dem nächsten Lauf bei GitHub.')
+    + (sortiert.length ? '<p class="leise klein">Alle Items, die du einstellst. Prozent: Veränderung zu gestern. Tipp auf ein Item für den Verlauf.</p>' : '');
+}
+function preisOeffnen(k) {
+  preisZurueck = tab; preisWahl = k; tab = 'verlauf'; ansicht = 'preise';
+  zeichnen(); scrollTo(0, 0);
+}
+// Wert unter dem Finger anzeigen
+function ablesen(ev) {
+  const b = ev.target.closest?.('.kurve');
+  if (!b || !kurvenDaten) return;
+  const r = b.getBoundingClientRect(), x = (ev.clientX - r.left) / r.width * 100, { w, X, Y, wannText } = kurvenDaten;
+  const n = w.reduce((a, c) => Math.abs(X(c[0]) - x) < Math.abs(X(a[0]) - x) ? c : a);
+  const p = $('#punkt'), f = $('.faden');
+  p.hidden = f.hidden = false;
+  p.style.left = f.style.left = X(n[0]) + '%'; p.style.top = Y(n[1]) + '%';
+  $('#ablesen').innerHTML = `${wannText(n[0])}: <b style="color:var(--text)">${gold(n[1])}</b>, ${zahl(n[2])} Stück`;
+}
+
 const seiten = {
   start() {
     const v = (stand?.verlauf || []).filter((x) => x.art === 'verkauft' || zaehlt(x)), l = stand?.auktionen || [];
@@ -432,9 +582,10 @@ const seiten = {
   },
   verlauf() {
     const l = [...(stand?.verlauf || [])].sort((a, b) => b.t - a.t);
-    const oben = kopf('Verlauf') + segment('ansicht', ansicht, [['liste', 'Liste'], ['zeit', 'Zeitstrahl']])
+    const oben = kopf('Verlauf') + segment('ansicht', ansicht, [['liste', 'Liste'], ['zeit', 'Zeitstrahl'], ['preise', 'Preise']])
       + (markenFehler ? `<div class="hinweis fehler" role="alert">Markierung noch nicht gespeichert, ich versuche es weiter: ${esc(markenFehler)}</div>` : '');
     if (ansicht === 'zeit') return oben + zeitstrahl();
+    if (ansicht === 'preise') return oben + preisSeite();
     if (!l.length) return oben + '<div class="karte leer">Hier stehen später deine Verkäufe.</div>';
     const p = l.filter(zuPruefen).length;
     const filter = segment('filter', nurPruefen ? 'ja' : '', [['', 'Alle'], ['ja', `Zu prüfen (${p})`]]);
@@ -521,7 +672,7 @@ function baldSpeichern() {
   speicherUhr = setTimeout(async () => { try { await einstSpeichern(); melden('Gespeichert.'); } catch (f) { melden('Nicht gespeichert: ' + f.message); } }, 1200);
 }
 
-$('#leiste').onclick = (ev) => { const b = ev.target.closest('[data-tab]'); if (b) { tab = b.dataset.tab; zeichnen(); scrollTo(0, 0); } };
+$('#leiste').onclick = (ev) => { const b = ev.target.closest('[data-tab]'); if (b) { tab = b.dataset.tab; preisWahl = null; zeichnen(); scrollTo(0, 0); } };
 seite.addEventListener('change', (ev) => {
   const t = ev.target;
   if (!einst) return;
@@ -529,6 +680,8 @@ seite.addEventListener('change', (ev) => {
   if (t.dataset.zahl) { einst[t.dataset.zahl] = Number(t.value); baldSpeichern(); }
 });
 function antippen(ev) {
+  const p = ev.target.closest('[data-preis]');
+  if (p) { preisOeffnen(p.dataset.preis); return true; }
   const e = ev.target.closest('[data-eintrag]');
   if (!e) return false;
   const u = Number(e.dataset.eintrag);
@@ -538,14 +691,17 @@ function antippen(ev) {
   return true;
 }
 seite.addEventListener('keydown', (ev) => { if ((ev.key === 'Enter' || ev.key === ' ') && antippen(ev)) ev.preventDefault(); });
+for (const a of ['pointerdown', 'pointermove']) seite.addEventListener(a, ablesen);
 seite.addEventListener('click', async (ev) => {
   if (antippen(ev)) return;
   const b = ev.target.closest('button');
   if (!b) return;
   if ('neu' in b.dataset) laden();
   if ('marke' in b.dataset) { markieren(b.dataset.u, b.dataset.marke); gewaehlt = 0; zeichnen(); }
-  if ('ansicht' in b.dataset) { ansicht = b.dataset.ansicht; gewaehlt = 0; zeichnen(); }
+  if ('ansicht' in b.dataset) { ansicht = b.dataset.ansicht; gewaehlt = 0; preisWahl = null; zeichnen(); }
   if ('filter' in b.dataset) { nurPruefen = !!b.dataset.filter; gewaehlt = 0; zeichnen(); }
+  if ('preiszeit' in b.dataset) { preisZeit = b.dataset.preiszeit; zeichnen(); }
+  if ('preiszu' in b.dataset) { if (preisZurueck === 'auktionen') tab = 'auktionen'; preisWahl = null; zeichnen(); scrollTo(0, 0); }
   if ('zeit' in b.dataset) { zr.art = b.dataset.zeit; zr.zurueck = 0; zr.wahl = null; zeichnen(); }
   if ('blatt' in b.dataset) { zr.zurueck = Math.max(0, zr.zurueck + Number(b.dataset.blatt)); zr.wahl = null; zeichnen(); }
   if ('saeule' in b.dataset) { const i = Number(b.dataset.saeule); zr.wahl = zr.wahl === i ? null : i; gewaehlt = 0; zeichnen(); }
@@ -560,8 +716,9 @@ seite.addEventListener('click', async (ev) => {
   }
   if ('abmelden' in b.dataset) {
     if (b.dataset.abmelden !== 'ja') { b.dataset.abmelden = 'ja'; b.textContent = 'Wirklich löschen? Nochmal tippen'; return; }
-    for (const k of ['zugang', 'stand', 'marken', 'neueMarken']) lager.schreiben(k, null);
+    for (const k of ['zugang', 'stand', 'marken', 'neueMarken', 'preise', 'preistage']) lager.schreiben(k, null);
     marken = {}; neueMarken = {}; clearTimeout(markenUhr);
+    preise = preistage = preisWahl = null;
     zugang = stand = einst = einstSha = null; zeichnen();
   }
 });
