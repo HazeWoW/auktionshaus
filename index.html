@@ -83,6 +83,8 @@ svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .faden{position:absolute;top:0;bottom:0;border-left:1px solid var(--leise)}
 .xachse{position:relative;height:18px;margin:6px 62px 0 0;font-size:12px;color:var(--leise)}.xachse span{position:absolute;transform:translateX(-50%);white-space:nowrap}
 .xachse span:first-child{transform:none}
+.uebersicht{padding:0;overflow:hidden}.uebersicht>.oben2{padding:14px}.uebersicht .zeile{border-top:1px solid var(--linie);width:100%;text-align:left}.uebersicht .zeile>span:last-child{text-align:right;min-width:0;overflow-wrap:anywhere}
+.uebersicht button.zeile{background:none;border-width:1px 0 0;border-radius:0;align-items:center}.uebersicht button.zeile[aria-pressed=true]{background:var(--karte2)}
 details{margin-top:12px}summary{cursor:pointer;color:var(--leise);padding:8px 0}
 [hidden]{display:none!important}
 </style>
@@ -97,7 +99,7 @@ details{margin-top:12px}summary{cursor:pointer;color:var(--leise);padding:8px 0}
 </nav>
 <script>
 'use strict';
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 const GEBUEHR = 0.05, RUNDEN = 310000;
 const STANDARD = { verkauft: true, unterboten: true, ruhe: false, von: 22, bis: 7 };
 const $ = (s, w = document) => w.querySelector(s);
@@ -560,6 +562,22 @@ function ablesen(ev) {
   $('#ablesen').innerHTML = `${wannText(n[0])}: <b style="color:var(--text)">${gold(n[1])}</b>, ${zahl(n[2])} Stück`;
 }
 
+// Zusammenfassung über den laufenden Auktionen
+let nurUnterboten = false;
+function uebersicht(l) {
+  const ids = new Set(l.map((a) => a.id)), stueck = l.reduce((s, a) => s + a.q, 0);
+  const weg = (stand?.verlauf || []).filter((v) => ids.has(v.id) && zaehlt(v)), wegStueck = weg.reduce((s, v) => s + v.q, 0);
+  const u = l.filter(unterboten).length, blind = l.filter((a) => a.unsicht).length;
+  const bald = l.filter((a) => a.e).sort((a, b) => a.e - b.e)[0];
+  const zeile = (links, rechts) => `<div class="zeile"><span class="leise">${links}</span><span>${rechts}</span></div>`;
+  return `<div class="karte uebersicht"><div class="oben2"><div class="leise">Wenn alles verkauft wird</div><div class="gross">${gold(l.reduce((s, a) => s + netto(a), 0))}</div><div class="leise klein">nach 5 % Gebühr</div></div>
+    ${zeile('Auktionen', `${zahl(l.length)} mit ${zahl(stueck)} Stück`)}
+    ${u ? `<button class="zeile" data-unterboten aria-pressed="${nurUnterboten}"><span class="leise">Unterboten</span><span style="color:var(--orange)">${zahl(u)} von ${zahl(l.length)}${nurUnterboten ? ', alle zeigen' : ' ›'}</span></button>` : ''}
+    ${wegStueck ? zeile('Schon verkauft', `${zahl(wegStueck)} Stück für <span class="gruen">${gold(weg.reduce((s, v) => s + netto(v), 0))}</span>`) : ''}
+    ${bald ? zeile('Nächste läuft ab', `${itemName(bald.n)}, ${rest(bald).replace('noch ', 'in ').replace('Tage', 'Tagen')}`) : ''}
+    ${blind ? zeile('Bei Blizzard nicht sichtbar', zahl(blind)) : ''}</div>`;
+}
+
 const seiten = {
   start() {
     const v = (stand?.verlauf || []).filter((x) => x.art === 'verkauft' || zaehlt(x)), l = stand?.auktionen || [];
@@ -577,7 +595,8 @@ const seiten = {
     const l = [...(stand?.auktionen || [])].sort((a, b) => (unterboten(b) ? 1 : 0) - (unterboten(a) ? 1 : 0) || netto(b) - netto(a));
     const sn = schnitte();
     const t = Math.max(0, ...Object.values(stand?.chars || {}).map((c) => c.t));
-    return kopf('Auktionen') + liste(l, (a) => auktionReihe(a, sn.get(a.n)), 'Keine laufenden Auktionen bekannt.')
+    if (!l.some(unterboten)) nurUnterboten = false;
+    return kopf('Auktionen') + (l.length ? uebersicht(l) : '') + liste(nurUnterboten ? l.filter(unterboten) : l, (a) => auktionReihe(a, sn.get(a.n)), 'Keine laufenden Auktionen bekannt.')
       + (t ? `<p class="leise klein">Aus dem Spiel gelesen: ${wann(t)}. Neue Auktionen kommen über das PC-Programm.${l.some((a) => a.unsicht) ? ' „Bei Blizzard nicht sichtbar“ heißt: Weitere Verkäufe daraus sieht die App erst, wenn du wieder im Auktionshaus warst und hochgeladen hast.' : ''}</p>` : '<p class="leise klein">Öffne im Spiel das Auktionshaus, logg aus und starte das PC-Programm.</p>');
   },
   verlauf() {
@@ -672,7 +691,7 @@ function baldSpeichern() {
   speicherUhr = setTimeout(async () => { try { await einstSpeichern(); melden('Gespeichert.'); } catch (f) { melden('Nicht gespeichert: ' + f.message); } }, 1200);
 }
 
-$('#leiste').onclick = (ev) => { const b = ev.target.closest('[data-tab]'); if (b) { tab = b.dataset.tab; preisWahl = null; zeichnen(); scrollTo(0, 0); } };
+$('#leiste').onclick = (ev) => { const b = ev.target.closest('[data-tab]'); if (b) { tab = b.dataset.tab; preisWahl = null; nurUnterboten = false; zeichnen(); scrollTo(0, 0); } };
 seite.addEventListener('change', (ev) => {
   const t = ev.target;
   if (!einst) return;
@@ -700,6 +719,7 @@ seite.addEventListener('click', async (ev) => {
   if ('marke' in b.dataset) { markieren(b.dataset.u, b.dataset.marke); gewaehlt = 0; zeichnen(); }
   if ('ansicht' in b.dataset) { ansicht = b.dataset.ansicht; gewaehlt = 0; preisWahl = null; zeichnen(); }
   if ('filter' in b.dataset) { nurPruefen = !!b.dataset.filter; gewaehlt = 0; zeichnen(); }
+  if ('unterboten' in b.dataset) { nurUnterboten = !nurUnterboten; zeichnen(); $('[data-unterboten]')?.focus({ preventScroll: true }); }
   if ('preiszeit' in b.dataset) { preisZeit = b.dataset.preiszeit; zeichnen(); }
   if ('preiszu' in b.dataset) { if (preisZurueck === 'auktionen') tab = 'auktionen'; preisWahl = null; zeichnen(); scrollTo(0, 0); }
   if ('zeit' in b.dataset) { zr.art = b.dataset.zeit; zr.zurueck = 0; zr.wahl = null; zeichnen(); }
